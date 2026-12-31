@@ -16,7 +16,7 @@ defineProps<{ onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ log: []; panel: [panel: PanelRef] }>()
 const words = useRadioWords()
 const creating = ref(false)
-const { drafts, asks, own, learnOwn, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened } = useRooms(radioTransport.useBackend(), () => words.person)
+const { drafts, asks, own, retryOwn, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened } = useRooms(radioTransport.useBackend(), () => words.person)
 function selectRoom(key: string): void {
   const room = listed.value.find(room => room.key === key)
   if (room?.panel) emit('panel', { id: room.id, network: room.network })
@@ -38,7 +38,7 @@ function created(room: string): void {
 watch(now, async () => {
   const room = listed.value.find(room => room.key === askedRoom.value)
   if (!room) return
-  if (!own.value.has(room.network)) await learnOwn(room, networks.value)
+  await retryOwn(room, networks.value)
   // Somebody else may have opened one of this id meanwhile, or the person may have closed the form.
   if (askedRoom.value !== room.key || !openedHere(room, own.value.get(room.network))) return
   closeForm()

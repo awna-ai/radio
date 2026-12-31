@@ -26,8 +26,7 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
   const conversationError = ref<string | null>(null)
   const now = ref(Date.now() / 1000)
   const groups = computed(() => panel.value ? groupRounds(messages.value, panel.value) : [])
-  const { own, learnOwn, retryOwn, here } = useOwn(transport)
-  let learned = false
+  const { own, retryOwn, here } = useOwn(transport)
   let loaded = false
   let knownTitle = false
   let titleAttempts = 0
@@ -84,8 +83,7 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
         })(),
       ])
       if (!current()) return
-      if (learned) retryOwn(place.value, networks.value)
-      else if (networks.value.length) { learned = true; void learnOwn(place.value, networks.value) }
+      void retryOwn(place.value, networks.value)
       const failed = reads.find(answer => answer.status === 'rejected')
       conversationError.value = failed?.status === 'rejected' ? String(failed.reason.message) : null
     } catch (reason) { if (current()) error.value = reason as RadioError }

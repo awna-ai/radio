@@ -129,6 +129,27 @@ it('asks again which computer this is after Radio failed to say, in a room and i
     expect(sentTo(fake, 'network_participant_list')).toHaveLength(asked)
   }
 })
+it('asks which computer this is once the networks can be read, and not again when Radio finds none', async () => {
+  let busy = true
+  const { fake } = radio({}, { network_list: () => busy ? { ok: false, error: 'busy' } : { ok: true, networks }, network_participant_list: { ok: true, network_participants: [] } })
+  const w = await open(fake, 'swap')
+  expect(sentTo(fake, 'network_participant_list')).toHaveLength(0)
+  busy = false; await tick(); await tick()
+  expect(sentTo(fake, 'network_participant_list')).toHaveLength(1)
+  await tick()
+  expect(hint(w)).toContain('from this computer, in makers')
+  expect(sentTo(fake, 'network_participant_list')).toHaveLength(1)
+})
+it('asks again after a room was opened again while Radio couldn’t say', async () => {
+  let answer: Record<string, unknown> = { ok: true, network_participants: [] }
+  const w = await open(radio({}, { network_participant_list: () => answer }).fake, 'swap')
+  await pick(w, 'garden')
+  answer = { ok: false, error: 'busy' }
+  await pick(w, 'swap')
+  answer = { ok: true, network_participants: [{ computer: id('2'), own: true, participant: { fingerprint: '2'.repeat(16), name: 'Jordan' } }] }
+  await tick(); await tick()
+  expect(hint(w)).toContain('from “Jordan”')
+})
 it('doesn’t ask which computer this is twice at a time', async () => {
   const { fake } = radio({}, { network_participant_list: () => new Promise<never>(() => {}) })
   const w = await open(fake, 'swap')

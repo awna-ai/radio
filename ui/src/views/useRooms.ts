@@ -88,7 +88,7 @@ export function useRooms(transport: RadioTransport, person: () => string) {
     const current = () => !stopped && version === generation
     conversationChain = conversationChain.then(async () => {
       if (room === null || !current()) return
-      retryOwn(room, networks.value)
+      void retryOwn(room, networks.value)
       const results = await Promise.allSettled([
         readOn(transport, room, person(), loaded ? messages.value : null, current).then(read => {
           if (read === null) return
@@ -226,5 +226,5 @@ export function useRooms(transport: RadioTransport, person: () => string) {
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { drafts, asks, own, learnOwn, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened }
+  return { drafts, asks, own, retryOwn, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened }
 }
