@@ -28,7 +28,7 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
   let version: string
   let wrapper: ReturnType<typeof mount>
   /** No relay's address, so Radio refuses to mark it before it would ask anybody. */
-  const noRelay = 'http://relay.example'
+  const noRelay = 'no relay'
   const refused: string[] = []
   const sent = new Set<string>()
   const transport: RadioTransport = {

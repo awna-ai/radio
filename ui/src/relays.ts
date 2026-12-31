@@ -35,7 +35,7 @@ const said = new Map<string, string>([
 export function relayMarkWords(reason: unknown): string {
   const { kind, message } = reason as RadioError
   // Radio may have taken a request that it didn't answer in time.
-  if (kind === 'unreachable') return "Radio didn't answer. Nothing changes unless you say so in its own alert, should that still show."
+  if (kind === 'unreachable') return "Radio didn't answer. It may still ask you in its own alert. See whether the mark changed before you try again."
   if (kind === 'unreadable') return "Radio's answer couldn't be read. See whether the mark changed before you try again."
   return said.get(message) ?? refusalWords(message, '')
 }

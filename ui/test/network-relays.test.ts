@@ -73,8 +73,10 @@ it('lists a network’s relays, and which of them the person marked', async () =
 
 it('says what a mark does, and that a relay is added in a terminal', async () => {
   const said = plain(card(await open(radio())).text())
-  for (const words of ['on this computer only', 'you or your household run', 'an outside security review', 'joins a network only once each relay it uses is marked', "doesn't take this computer out of any network",
-    "Only the network's founder adds or removes a relay", 'secret token', 'radio network relay add <network> <address>']) expect(said).toContain(words)
+  for (const words of ['on this computer only', 'you or your household run', 'an outside security review', 'joins a network only once each relay it uses is marked',
+    'In a network, this computer uses the relays listed here, marked or not', "Taking a mark off doesn't change that",
+    "Only the network's founder adds or removes a relay", 'secret token', 'radio network relay add <network> <address>', 'waits for the token on a line of its own, so never put the token in the command']) expect(said).toContain(words)
+  expect(said).not.toContain('shared computer')
 })
 
 it('says what it means that a network has none', async () => {
@@ -150,6 +152,27 @@ it('takes one press at a time for a relay', async () => {
   expect(row(w, birch).find('[role=status]').exists()).toBe(true)
 })
 
+it('asks once when a relay is pressed twice at once', async () => {
+  const fake = radio()
+  const w = await open(fake)
+  const button = row(w, birch).get('button').element as HTMLButtonElement
+  button.click(); button.click(); await flushPromises()
+  expect(fake.asked).toHaveLength(1)
+})
+
+it('waits for Radio’s answer though the mark changed already, and then drops the note', async () => {
+  let answer!: () => void
+  const fake = radio()
+  const call = fake.call
+  fake.call = async (op, request) => { const said = await call(op, request); if (request?.url) await new Promise<void>(resolve => { answer = resolve }); return said }
+  const w = await open(fake)
+  await press(w, birch)
+  fake.say(); await tick()
+  expect(row(w, birch).get('button').attributes('disabled')).toBeDefined()
+  answer(); await flushPromises(); await tick()
+  expect(rows(w)).toEqual([marked(birch), unmarked(elm)])
+})
+
 it.each([
   ['that change already waits for confirmation', 'Radio is asking you about this relay already. Answer its own alert first.'],
   ["this computer cannot show Radio's confirmation", "Radio can't ask you on this computer, so this changes only with the radio command, while Radio is stopped."],
@@ -171,6 +194,21 @@ it('keeps the note when a second press finds that Radio asks already', async () 
   await press(w, birch); await press(w, birch)
   expect(row(w, birch).find('[role=status]').exists()).toBe(true)
   expect(row(w, birch).get('[role=alert]').text()).toContain('already')
+  await row(w, birch).get('.btn-close').trigger('click')
+  expect(rows(w)).toEqual([unmarked(birch), unmarked(elm)])
+})
+
+it('drops an old refusal at the next press, and when the person opens another network', async () => {
+  let answer: Record<string, unknown> | Promise<never> = { ok: false, error: 'the lantern is out' }
+  const w = await open(radio({ overrides: { network_relay_known: request => request?.url === undefined ? { ok: true, known_relays: [] } : answer } }))
+  await press(w, birch)
+  expect(row(w, birch).find('[role=alert]').exists()).toBe(true)
+  await pick(w, 'makers')
+  expect(rows(w)).toEqual([unmarked(birch), unmarked(elm)])
+  await press(w, birch)
+  answer = new Promise<never>(() => {})
+  await press(w, birch)
+  expect(row(w, birch).find('[role=alert]').exists()).toBe(false)
 })
 
 it('doesn’t say a mark changed when Radio didn’t say that it asks, or didn’t answer', async () => {
@@ -181,7 +219,7 @@ it('doesn’t say a mark changed when Radio didn’t say that it asks, or didn�
   expect(row(w, birch).text()).toContain('not marked as yours')
   answer = 'unreachable'
   await press(w, birch)
-  expect(row(w, birch).get('[role=alert]').text()).toBe("Radio didn't answer. Nothing changes unless you say so in its own alert, should that still show.")
+  expect(row(w, birch).get('[role=alert]').text()).toBe("Radio didn't answer. It may still ask you in its own alert. See whether the mark changed before you try again.")
 })
 
 it('drops what it said of a relay once its mark changed, however that came', async () => {
@@ -200,7 +238,7 @@ it('drops what it said of a relay once its mark changed, however that came', asy
 it('changes no mark of a shared computer’s', async () => {
   const w = await open(radio({ marks: [`${birch}/`], shared: true }))
   expect(rows(w)).toEqual([`${birch}yours or your household's`, `${elm}not marked as yours`])
-  expect(plain(card(w).text())).toContain('This is a shared computer, so a mark changes only at its own command line, while Radio is stopped')
+  expect(plain(card(w).text())).toContain('This is a shared computer, so a mark changes only at its own command line, while Radio is stopped: radio network relay known <address>, with --unmark after it to take one off.')
 })
 
 it('keeps what it knew when Radio can’t say it again, and says so', async () => {
@@ -210,8 +248,24 @@ it('keeps what it knew when Radio can’t say it again, and says so', async () =
   fake.call = async (op, request) => !up && op.startsWith('network_relay_') ? { ok: false, error: 'the network store is busy' } : call(op, request)
   const w = await open(fake)
   up = false; await tick()
-  expect(card(w).findAll('[role=alert]').map(item => plain(item.text()))).toEqual(["Relays can't be shown: the network store is busy", "Your marks can't be shown: the network store is busy"])
+  expect(card(w).findAll('[role=alert]').map(item => plain(item.text()))).toEqual(["Relays can't be shown: the network store is busy", "Your marks can't be read again, so what you see here may be old: the network store is busy"])
   expect(rows(w)).toEqual([marked(birch), unmarked(elm)])
+  // The next network starts without what was said under this one.
+  await pick(w, 'Your computers')
+  fake.call = async (op, request) => op.startsWith('network_relay_') ? new Promise<never>(() => {}) : call(op, request)
+  await pick(w, 'makers')
+  expect(card(w).find('[role=alert]').exists()).toBe(false)
+  expect(card(w).text()).toContain('Loading relays…')
+})
+
+it('says so once Radio can say it again', async () => {
+  let up = true
+  const fake = radio()
+  const call = fake.call
+  fake.call = async (op, request) => !up && op.startsWith('network_relay_') ? { ok: false, error: 'the network store is busy' } : call(op, request)
+  const w = await open(fake)
+  up = false; await tick()
+  expect(card(w).findAll('[role=alert]')).toHaveLength(2)
   up = true; await tick()
   expect(card(w).find('[role=alert]').exists()).toBe(false)
 })
@@ -251,6 +305,23 @@ it('never shows one network’s relays under another', async () => {
   await pick(w, 'studio')
   expect(card(w).text()).toContain('Loading relays…')
   expect(card(w).find('.list-group-item').exists()).toBe(false)
+})
+
+it('goes on asking about the network that is open now, never the one before', async () => {
+  const fake = radio({ relays: { [studio]: [birch], [makers]: [elm] } })
+  const w = await open(fake)
+  await pick(w, 'makers'); await tick(2)
+  expect(sent(fake, 'network_relay_list').map(call => call.request?.network)).toEqual([studio, makers, makers, makers])
+  expect(rows(w)).toEqual([unmarked(elm)])
+})
+
+it('asks no more when it goes away while Radio still answers', async () => {
+  let answer!: () => void
+  const fake = radio({ overrides: { network_relay_list: () => new Promise(resolve => { answer = () => resolve({ ok: true, network: { id: studio, relays: [birch] } }) }) } })
+  const w = await open(fake)
+  w.unmount(); mounted.pop()
+  answer(); await flushPromises(); await tick(3)
+  expect(sent(fake, 'network_relay_list')).toHaveLength(1)
 })
 
 it('asks about the relays of the open network only, and of no other kind', async () => {

@@ -33,7 +33,7 @@ function placed(answer: Record<string, unknown>, op: string, request: Record<str
 }
 /** Whether a request is for this computer's own rooms: each poll asks for them once. */
 export function ownRooms({ op, request }: { op: string; request?: Record<string, unknown> }): boolean { return op === 'list_rooms' && !request?.networks }
-/** Answers no fixture holds, since each needs the id of a network. */
+/** Answers no fixture of the contract holds yet, written by hand from CONTRACT.md: nothing here fails when the daemon's own answer changes. */
 const plainAnswers: Record<string, (request: Record<string, unknown> | undefined) => Answer> = {
   network_relay_list: request => ({ ok: true, network: { id: request?.network, relays: [], relay_weights: [] } }),
 }

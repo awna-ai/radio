@@ -47,12 +47,15 @@ export function useRelays(transport: RadioTransport, network: () => string | nul
       states.value.set(mark, { busy: false, asked: known, error: null })
     } catch (reason) { states.value.set(mark, { ...of(url), busy: false, error: relayMarkWords(reason) }) }
   }
-  function close(url: string): void { states.value.set(relayMark(url), { ...of(url), asked: null }) }
+  function close(url: string): void { states.value.set(relayMark(url), { ...of(url), asked: null, error: null }) }
   watch(network, id => {
     turn++
     clearTimeout(timer)
     relays.value = null
     error.value = null
+    marksError.value = null
+    // What Radio refused a while ago says nothing of now. What it still asks does.
+    for (const state of states.value.values()) state.error = null
     if (id !== null) void poll(id)
   }, { immediate: true })
   onUnmounted(() => { turn++; clearTimeout(timer) })
