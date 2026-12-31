@@ -7,7 +7,13 @@
 //!
 //! What came in is counted as the bytes of its packets, since QUIC does not say how much of a
 //! stream was read. A computer can fill packets with nothing, and so be allowed more than it has
-//! used. It saves that up, but [`MOST_GIVEN`] is all it can have: past that a connection is closed.
+//! used. It saves that up, but once its open connections were given [`MOST_GIVEN`] the one that was
+//! given the most is closed.
+//!
+//! QUIC here (noq-proto 1.3) counts what came in on a stream as read twice when the stream is
+//! refused and then reset, and would let that much more come by itself. So a connection on which a
+//! stream was reset is closed. To use that room it needs one stream more, and it gets the next one
+//! only from a turn, which looks for a reset after that.
 
 use std::collections::HashMap;
 
@@ -20,9 +26,9 @@ pub(crate) const WINDOW: u32 = 128 * 1024;
 const RATE: u64 = 64 * 1024;
 /// The most one computer has left to use. Each new connection takes [`WINDOW`] of it.
 const BURST: u64 = 1024 * 1024;
-/// The least that is given back at once, so a quiet topic sends nothing for it.
+/// The least that is given back at once, so a quiet topic is not given a little on every turn.
 const LEAST: u64 = 32 * 1024;
-/// The most that is given back on the open connections of one computer.
+/// Given back more than this in all, the open connections of one computer are one too many.
 const MOST_GIVEN: u64 = 8 * 1024 * 1024;
 /// How often [`TopicRates::turn`] is to be called.
 pub(crate) const EVERY: Duration = Duration::from_secs(1);
@@ -31,8 +37,12 @@ pub(crate) const EVERY: Duration = Duration::from_secs(1);
 pub(crate) trait Line {
     /// The bytes that came in on it so far, or nothing once it is closed.
     fn received(&self) -> Option<u64>;
+    /// Whether a stream of the other computer was reset on it.
+    fn was_reset(&self) -> bool;
     /// Lets the other computer send that much more, and nothing after it.
     fn allow(&self, bytes: u32);
+    /// Lets the other computer have one stream, and no other after it.
+    fn allow_stream(&self);
     fn close(&self);
 }
 
@@ -45,12 +55,25 @@ impl Line for WeakConnectionHandle {
             .then(|| connection.stats().udp_rx.bytes)
     }
 
+    fn was_reset(&self) -> bool {
+        self.upgrade()
+            .is_some_and(|connection| connection.stats().frame_rx.reset_stream > 0)
+    }
+
     fn allow(&self, bytes: u32) {
         if let Some(connection) = self.upgrade() {
             // Growing the window lets that much more come. At a window of zero, reading what came
             // lets nothing more come.
             connection.set_receive_window(bytes.into());
             connection.set_receive_window(0u32.into());
+        }
+    }
+
+    fn allow_stream(&self) {
+        if let Some(connection) = self.upgrade() {
+            // This allows one only if there is none. At zero, one that ends makes room for no other.
+            connection.set_max_concurrent_uni_streams(1u32.into());
+            connection.set_max_concurrent_uni_streams(0u32.into());
         }
     }
 
@@ -117,6 +140,7 @@ impl<L: Line> TopicRates<L> {
         };
         computer.left = left;
         line.allow(0);
+        line.allow_stream();
         computer.open.push(Open { line, given: 0 });
         true
     }
@@ -127,6 +151,11 @@ impl<L: Line> TopicRates<L> {
             computer.refill(now);
             let left = &mut computer.left;
             computer.open.retain_mut(|open| {
+                // The stream first: a reset that made room for it is then seen below.
+                open.line.allow_stream();
+                if open.line.was_reset() {
+                    open.line.close();
+                }
                 let Some(received) = open.line.received() else {
                     return false;
                 };

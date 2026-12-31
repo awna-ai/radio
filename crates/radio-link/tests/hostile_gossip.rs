@@ -5,7 +5,7 @@ mod common;
 
 use common::{
     SHA, WAIT, bounded,
-    hostile::{Elsewhere, Gossiper, Pourer, Squatter, closing_each},
+    hostile::{Elsewhere, Gossiper, Pourer, Pours, Squatter, closing_each},
 };
 use iroh::{EndpointAddr, TransportAddr};
 use radio_link::{
@@ -638,42 +638,73 @@ fn a_flooded_computer_still_hears_the_others() {
     assert_eq!(it.garden.told(&it.wren), Some(2));
 }
 
-/// A member that pours messages gets this much through in five seconds, and no more: the 1 MiB a
-/// computer has at first, then 64 KiB a second. The margin is for a slow machine.
-#[track_caller]
-fn held_to_the_rate(each: Option<u64>) {
-    let fleet = Fleet::new();
-    let wren = SecretKey::generate();
-    let garden = Computer::new(
-        &fleet,
-        SecretKey::generate(),
-        "garden",
-        &[(&wren, "wren", None)],
-        Limits::default(),
-    );
-    let elsewhere = Elsewhere::new();
-    let member = elsewhere.handle.block_on(Pourer::new(
-        wren.clone(),
-        fleet.id(),
-        garden.at(),
-        TOPIC_MESSAGE_MAX - 100,
-        each,
-    ));
-    within(WAIT, "nothing got through", || member.sent() > 0);
-    std::thread::sleep(Duration::from_secs(5));
-    let sent = member.sent();
-    assert!(sent < 2 << 20, "{sent} bytes got through");
-    assert!(sent > 512 << 10, "only {sent} bytes got through");
+/// A computer, and a member that pours messages on it.
+struct Poured {
+    _garden: Computer,
+    member: Pourer,
+    _elsewhere: Elsewhere,
+    _fleet: Fleet,
+}
+
+impl Poured {
+    fn new(how: Pours) -> Self {
+        let fleet = Fleet::new();
+        let wren = SecretKey::generate();
+        let garden = Computer::new(
+            &fleet,
+            SecretKey::generate(),
+            "garden",
+            &[(&wren, "wren", None)],
+            Limits::default(),
+        );
+        let elsewhere = Elsewhere::new();
+        let member = elsewhere.handle.block_on(Pourer::new(
+            wren,
+            fleet.id(),
+            garden.at(),
+            TOPIC_MESSAGE_MAX - 100,
+            how,
+        ));
+        Self {
+            _garden: garden,
+            member,
+            _elsewhere: elsewhere,
+            _fleet: fleet,
+        }
+    }
+
+    /// What gets through in five seconds: no more than the 1 MiB a computer has at first and then
+    /// 64 KiB a second. The margin is for a slow machine.
+    #[track_caller]
+    fn is_held_to_the_rate(&self) -> u64 {
+        std::thread::sleep(Duration::from_secs(5));
+        let sent = self.member.sent();
+        assert!(sent < 2 << 20, "{sent} bytes got through");
+        sent
+    }
 }
 
 #[test]
 fn a_member_that_pours_is_held_to_the_rate() {
-    held_to_the_rate(None);
+    let it = Poured::new(Pours::OnOne);
+    within(WAIT, "nothing got through", || it.member.sent() > 0);
+    let sent = it.is_held_to_the_rate();
+    assert!(sent > 512 << 10, "only {sent} bytes got through");
 }
 
 #[test]
 fn a_member_gets_no_more_through_on_many_connections() {
-    held_to_the_rate(Some(100 << 10));
+    let it = Poured::new(Pours::OnMany(100 << 10));
+    within(WAIT, "nothing got through", || it.member.sent() > 0);
+    let sent = it.is_held_to_the_rate();
+    assert!(sent > 512 << 10, "only {sent} bytes got through");
+}
+
+#[test]
+fn a_member_gets_no_more_through_by_resetting_a_stream() {
+    let it = Poured::new(Pours::AfterReset);
+    within(WAIT, "no stream was reset", || it.member.reset() > 0);
+    it.is_held_to_the_rate();
 }
 
 #[test]
@@ -883,7 +914,7 @@ fn a_member_that_pours_measured() {
             it.fleet.id(),
             it.garden.at(),
             length,
-            None,
+            Pours::OnOne,
         ));
         for _ in 0..12 {
             std::thread::sleep(Duration::from_secs(10));

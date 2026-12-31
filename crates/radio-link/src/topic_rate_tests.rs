@@ -8,6 +8,10 @@ use std::{
 struct Wire {
     received: Cell<u64>,
     allowed: RefCell<Vec<u32>>,
+    streams: Cell<u32>,
+    /// A stream is reset just before the other computer is let have the next one.
+    resets: Cell<bool>,
+    reset: Cell<bool>,
     closed: Cell<bool>,
 }
 
@@ -15,8 +19,15 @@ impl Line for Rc<Wire> {
     fn received(&self) -> Option<u64> {
         (!self.closed.get()).then(|| self.received.get())
     }
+    fn was_reset(&self) -> bool {
+        self.reset.get()
+    }
     fn allow(&self, bytes: u32) {
         self.allowed.borrow_mut().push(bytes);
+    }
+    fn allow_stream(&self) {
+        self.reset.set(self.resets.get());
+        self.streams.set(self.streams.get() + 1);
     }
     fn close(&self) {
         self.closed.set(true);
@@ -162,4 +173,20 @@ fn a_computer_is_forgotten_once_it_has_all_of_it_again() {
     wire.close();
     assert!(told.turn(), "it has not all of it yet");
     assert!(!told.turn());
+}
+
+#[test]
+fn a_connection_gets_a_stream_a_turn_and_is_closed_once_one_was_reset() {
+    let mut told = Told::new();
+    let key = key();
+    let [wire, other] = [(); 2].map(|()| told.open(key).unwrap());
+    assert_eq!(wire.streams.get(), 1);
+    told.turn();
+    assert_eq!(wire.streams.get(), 2);
+    wire.resets.set(true);
+    wire.brings(BURST);
+    told.turn();
+    assert!(wire.closed.get(), "seen in the turn that let it have more");
+    assert_eq!(wire.allowed(), 0);
+    assert!(!other.closed.get());
 }

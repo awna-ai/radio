@@ -236,11 +236,23 @@ fn news(nth: u64, length: usize) -> Vec<u8> {
     bytes
 }
 
+/// How a [`Pourer`] goes about it.
+#[derive(Clone, Copy)]
+pub enum Pours {
+    /// On one connection, for as long as it lasts.
+    OnOne,
+    /// On a new connection each time that many bytes arrived.
+    OnMany(u64),
+    /// On one connection, after a stream that the other side refused and that was then reset. QUIC
+    /// here counts what came in on such a stream as read twice.
+    AfterReset,
+}
+
 /// A member that takes a place like a [`Squatter`] and then sends new messages of `length` bytes,
-/// each as soon as the connection takes it. With `each`, a connection is given up for a new one once
-/// that many bytes arrived on it.
+/// each as soon as the connection takes it.
 pub struct Pourer {
     sent: Arc<AtomicU64>,
+    reset: Arc<AtomicU64>,
     task: JoinHandle<()>,
 }
 
@@ -251,23 +263,40 @@ impl Pourer {
         fleet: &str,
         to: EndpointAddr,
         length: usize,
-        each: Option<u64>,
+        how: Pours,
     ) -> Self {
         assert!((8..1 << 14).contains(&length), "one or two bytes of length");
         let endpoint = endpoint(key, GOSSIP_ALPN, 100, MemoryLookup::new()).await;
         let header = [topic_id(fleet).as_bytes().as_slice(), &[1]].concat();
         let sent = Arc::new(AtomicU64::new(0));
-        let count = sent.clone();
+        let reset = Arc::new(AtomicU64::new(0));
+        let (count, resets) = (sent.clone(), reset.clone());
         let task = tokio::spawn(async move {
             let mut nth = 0;
             loop {
                 if let Ok(connection) = endpoint.connect(to.clone(), GOSSIP_ALPN).await {
+                    let each = match how {
+                        Pours::OnMany(each) => Some(each),
+                        Pours::OnOne => None,
+                        Pours::AfterReset => {
+                            if reset_one(&connection).await.is_none() {
+                                continue;
+                            }
+                            resets.fetch_add(1, Ordering::SeqCst);
+                            None
+                        }
+                    };
                     let _ = pour(connection, &header, length, each, &mut nth, &count).await;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         });
-        Self { sent, task }
+        Self { sent, reset, task }
+    }
+
+    /// How many streams it reset.
+    pub fn reset(&self) -> u64 {
+        self.reset.load(Ordering::SeqCst)
     }
 
     /// How many bytes got through: those of a connection count once all of them did, or once it took
@@ -281,6 +310,14 @@ impl Drop for Pourer {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+async fn reset_one(connection: &Connection) -> Option<()> {
+    let mut send = connection.open_uni().await.ok()?;
+    // The start of a frame longer than any may be.
+    send.write_all(&vec![0xff; 120 << 10]).await.ok()?;
+    send.stopped().await.ok()?;
+    send.reset(VarInt::from_u32(0)).ok()
 }
 
 async fn pour(

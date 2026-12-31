@@ -1080,11 +1080,19 @@ as often as they may says about 1 KiB a second.
 - **QUIC holds the sender back, not gossip.** iroh-gossip has no place to look at a message before it keeps
   it. But the gate sees every topic connection first, dialed or accepted. It takes away the room QUIC gives a
   sender as data is read, and gives back once a second what came in, up to the rate.
-- **Held back, not cut off.** Every computer passes a flood on. If too much closed the connection, a member that
-  stays just under the rate with many computers could make honest ones cut each other off.
-- **A connection is closed once it was given 8 MiB back.** QUIC tells how many bytes came in packets, not how much
-  of a stream was read. So a computer that fills packets with nothing is given room it doesn't need yet, and this is
-  the most it can save up. The keep-alives of a quiet connection get there too, after some days, and then the two connect again.
+- **Held back first, not cut off.** Every computer passes a flood on. If too much closed the connection at once, a
+  member that stays just under the rate with many computers could make honest ones cut each other off all the time.
+- **After 8 MiB given back, a connection is closed.** QUIC tells how many bytes came in packets, not how much
+  of a stream was read. So a computer that fills packets with nothing is given room it doesn't need yet. Once the
+  open connections of one computer were given more than 8 MiB in all, the one given the most is closed. Honest ones
+  get there too, and connect again: after about two minutes of passing a flood on at the full rate, after about two
+  hours at the 1 KiB a second of the largest fleet, and after some days with keep-alives only (by reckoning).
+- **A stream that is reset closes the connection.** noq-proto 1.3 counts what came in on a stream as read twice when
+  the reader refuses the stream and the sender then resets it. That much room comes back by itself, past the rate: a
+  member got 120 MB through in five seconds that way. noq-proto 1.6 counts it once. Here the next stream on a topic
+  connection is allowed only by the same turn that gives room back, which then looks for a reset, so the extra
+  room is never used. Gossip resets a stream only after the other side refused it, so honest computers seldom do. A
+  stream that ends waits up to a second for the next.
 - **Not a shorter time in the cache.** Memory would still grow with the line's speed, and iroh-gossip wants
   one value on every computer of a topic, which an older Radio wouldn't have.
 

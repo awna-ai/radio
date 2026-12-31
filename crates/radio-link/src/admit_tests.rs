@@ -99,28 +99,40 @@ async fn removal_during_handshake_closes_the_connection() {
     );
 }
 
+async fn accepting() -> (iroh::Endpoint, Arc<Gate>) {
+    let gate = Arc::new(Gate::new(
+        Arc::new(Book(Standing::Accepted)),
+        Limits::default(),
+    ));
+    let endpoint = crate::endpoint::bind(
+        crate::SecretKey::generate(),
+        &["127.0.0.1:0".parse().unwrap()],
+        gate.clone(),
+    )
+    .await
+    .unwrap();
+    (endpoint, gate)
+}
+
+/// A new connection from one to the other: its end there and its end here.
+async fn between(
+    client: &iroh::Endpoint,
+    server: &iroh::Endpoint,
+    alpn: &[u8],
+) -> (Connection, Connection) {
+    let addr = EndpointAddr::from(server.id()).with_ip_addr(server.bound_sockets()[0]);
+    tokio::join!(
+        async { server.accept().await.unwrap().await.unwrap() },
+        async { client.connect(addr, alpn).await.unwrap() },
+    )
+}
+
 #[tokio::test]
 async fn a_topic_connection_is_counted_and_closed_by_its_rate() {
     use crate::{endpoint::GOSSIP_ALPN, topic_rate::Line};
-    let bind = || async {
-        crate::endpoint::bind(
-            crate::SecretKey::generate(),
-            &["127.0.0.1:0".parse().unwrap()],
-            Arc::new(Gate::new(
-                Arc::new(Book(Standing::Accepted)),
-                Limits::default(),
-            )),
-        )
-        .await
-        .unwrap()
-    };
-    let (server, client) = tokio::join!(bind(), bind());
-    let addr = EndpointAddr::from(server.id()).with_ip_addr(server.bound_sockets()[0]);
+    let ((server, _), (client, _)) = tokio::join!(accepting(), accepting());
     tokio::time::timeout(Duration::from_secs(5), async {
-        let (incoming, outgoing) = tokio::join!(
-            async { server.accept().await.unwrap().await.unwrap() },
-            async { client.connect(addr, GOSSIP_ALPN).await.unwrap() },
-        );
+        let (incoming, outgoing) = between(&client, &server, GOSSIP_ALPN).await;
         let line = incoming.weak_handle();
         let before = line.received().unwrap();
         let mut send = outgoing.open_uni().await.unwrap();
@@ -136,6 +148,54 @@ async fn a_topic_connection_is_counted_and_closed_by_its_rate() {
                 if close.error_code == crate::link::IDLE.into()),
             "{closed:?}"
         );
+    })
+    .await
+    .unwrap();
+    client.close().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn only_a_topic_connection_is_held_to_the_first_window() {
+    let ((server, _), (client, _)) = tokio::join!(accepting(), accepting());
+    let much = vec![7; 1 << 20];
+    // Nobody reads it there, so it all goes out only if there is room for all of it.
+    let mut open = Vec::new();
+    for (alpn, all) in [(ALPN, true), (crate::endpoint::GOSSIP_ALPN, false)] {
+        let (incoming, outgoing) = between(&client, &server, alpn).await;
+        let mut send = outgoing.open_bi().await.unwrap().0;
+        let sent = tokio::time::timeout(Duration::from_secs(3), send.write_all(&much)).await;
+        assert_eq!(sent.is_ok(), all, "{sent:?}");
+        open.push((incoming, outgoing, send));
+    }
+    drop(open);
+    client.close().await;
+    server.close().await;
+}
+
+#[tokio::test]
+async fn a_topic_connection_is_given_more_after_a_time_with_none() {
+    use crate::endpoint::GOSSIP_ALPN;
+    let ((server, gate), (client, _)) = tokio::join!(accepting(), accepting());
+    tokio::time::timeout(Duration::from_secs(20), async {
+        // One comes and goes, and once all of it is forgotten nobody takes turns.
+        let (_incoming, outgoing) = between(&client, &server, GOSSIP_ALPN).await;
+        outgoing.close(0u32.into(), &[]);
+        while !gate.topic_rates.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (incoming, outgoing) = between(&client, &server, GOSSIP_ALPN).await;
+        let reading = async {
+            let mut stream = incoming.accept_uni().await.unwrap();
+            stream.read_to_end(1 << 20).await.unwrap().len()
+        };
+        let writing = async {
+            let mut send = outgoing.open_uni().await.unwrap();
+            // More than a connection may bring in at first.
+            send.write_all(&[7; 300 << 10]).await.unwrap();
+            send.finish().unwrap();
+        };
+        assert_eq!(tokio::join!(reading, writing).0, 300 << 10);
     })
     .await
     .unwrap();
