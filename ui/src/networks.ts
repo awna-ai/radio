@@ -34,6 +34,9 @@ export function networkLabel(id: string, networks: Network[]): string {
   return networks.some(item => item.name === network.name && item.id !== id) ? `${network.name} (${id.slice(0, 8)})` : network.name
 }
 
+/** A name somebody else chose, for a list whose entries hold no element to keep it apart from the words around it. */
+export function apart(text: string): string { return `\u2068${text}\u2069` }
+
 const trust = [local, 'personal', 'internal', 'external']
 function rank(scope: string): number { return trust.includes(scope) ? trust.indexOf(scope) : trust.length }
 

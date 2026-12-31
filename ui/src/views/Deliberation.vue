@@ -5,14 +5,15 @@ import { useRadioWords } from '../words'
 import { formatWhen } from '../when'
 import { outcomeWords, panelOpen } from '../panels'
 import { usePanel } from './usePanel'
+import { usePost } from './usePost'
 import NotRunning from './NotRunning.vue'
 import Turns from './Turns.vue'
 import Seats from './Seats.vue'
 import Result from './Result.vue'
 import Interject from './Interject.vue'
-import { computed, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { local, noPostWords } from '../networks'
-import type { Asked } from '../posting'
+import { cameOf, type Asked } from '../posting'
 import Outbox from './Outbox.vue'
 import OutsideAlert from './OutsideAlert.vue'
 import Place from './Place.vue'
@@ -20,12 +21,28 @@ import RoomNotes from './RoomNotes.vue'
 const props = defineProps<{ room: string; network: string; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ log: [] }>()
 const words = useRadioWords()
-const { panel, messages, outbox, own, here, result, title, created, loading, error, conversationError, now, groups, cycle, place, networks, note } = usePanel(radioTransport.useBackend(), props.room, () => words.person, props.network)
+const transport = radioTransport.useBackend()
+const { panel, messages, outbox, own, here, result, title, created, loading, error, conversationError, now, groups, cycle, place, networks, note } = usePanel(transport, props.room, () => words.person, props.network)
 /** Why the person can't write here, or null when they can. */
 const noPost = computed(() => props.network === local ? null : noPostWords(networks.value.find(item => item.id === props.network) ?? null))
-/** What the person writes to the seats, and the post Radio asks them about. */
+/** What the person writes to the seats, and the post Radio asks them about. Kept and sent from here, since the box goes away while a read fails. */
 const text = ref('')
 const asked = ref<Asked | null>(null)
+function written(body: string): void {
+  asked.value = null
+  if (text.value === body) text.value = ''
+}
+const post = reactive(usePost(transport, () => ({ id: props.room, network: props.network }), () => networks.value, () => words.person, text, event => {
+  if (event.outcome === 'asked') asked.value = event
+  else written(event.body)
+  void cycle()
+}))
+watch([messages, outbox], () => {
+  if (asked.value === null) return
+  const came = cameOf(asked.value, { messages: messages.value, outbox: outbox.value }, here(props.network, networks.value))
+  if (came === 'arrived') written(asked.value.body)
+  else if (came === 'unreachable') asked.value.gaveUp = true
+})
 </script>
 
 <template>
@@ -54,7 +71,7 @@ const asked = ref<Asked | null>(null)
           <div v-if="outbox.length" class="chat mt-3"><div class="chat-bubbles"><Outbox :entries="outbox" :now="now" /></div></div>
         </div>
         <div v-if="noPost !== null" class="card-footer text-secondary small text-break">{{ noPost }}</div>
-        <Interject v-else-if="panelOpen(panel) || text !== ''" v-model:text="text" v-model:asked="asked" :open="panelOpen(panel)" :room="room" :place="place" :networks="networks" :own="own.get(network)" :here="here(network, networks)" :messages="messages" :outbox="outbox" :on-sent="cycle" />
+        <Interject v-else-if="panelOpen(panel) || text !== ''" v-model:text="text" :post="post" :asked="asked" :open="panelOpen(panel)" :place="place" :networks="networks" :own="own.get(network)" />
       </div>
     </div>
     <div class="col-12 col-lg-4"><Seats :panel="panel" :now="now" /><Result :panel="panel" :result="result" /></div>

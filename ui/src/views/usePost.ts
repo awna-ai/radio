@@ -1,5 +1,5 @@
 import { computed, ref, watch, type Ref } from 'vue'
-import { networkLabel, type Network } from '../networks'
+import { apart, networkLabel, type Network } from '../networks'
 import { postAsPerson, roomKey, type RoomAt } from '../rooms'
 import type { Sent } from '../posting'
 import { refusalWords } from '../refusals'
@@ -26,7 +26,7 @@ export function usePost(transport: RadioTransport, room: () => RoomAt, networks:
         ? "Radio isn't reachable, so nothing was sent."
         : reason instanceof RadioError && reason.kind === 'unreadable'
           ? "Radio's answer couldn't be read; check the room before sending again."
-          : refusalWords((reason as Error).message, networkLabel(network, networks()))
+          : refusalWords((reason as Error).message, apart(networkLabel(network, networks())))
     } finally { sending.value = false }
   }
   function keydown(event: KeyboardEvent): void {

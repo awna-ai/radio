@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import RadioScreen from '../src/RadioScreen.vue'
-import { arrived } from '../src/posting'
+import { cameOf } from '../src/posting'
 import { radioTransport } from '../src/transport'
 import { fixture, fixtureTransport } from './fake-transport'
 
@@ -166,6 +166,20 @@ it('takes the text out of the box once it waits for the computer that keeps the 
   expect(typed(w)).toBe('')
   expect(w.get('.chat-bubble-me').text()).toContain('Sent, not delivered yet')
 })
+it.each(['queue', 'council'])('keeps the text of a post Radio gave up on, and no longer says Radio asks, until it arrives late, in %s', async at => {
+  const { fake, has } = radio(at === 'queue' ? {} : council, at === 'queue' ? {} : panel)
+  const w = await open(fake, at)
+  await write(w, 'Hello')
+  expect(w.find('.card-footer [role=status]').exists()).toBe(true)
+  has.outbox[at] = [waiting('Hello', { unreachable: true })]
+  await tick()
+  expect(typed(w)).toBe('Hello')
+  expect(w.find('.card-footer [role=status]').exists()).toBe(false)
+  expect(w.get('.col-lg-8').text()).toContain('look for it before you send it again')
+  has.outbox[at] = []; has.messages[at] = [post(1, 'Hello')]
+  await tick()
+  expect(typed(w)).toBe('')
+})
 it('keeps what the person wrote since, when an asked text arrives', async () => {
   const { fake, has } = radio()
   const w = await open(fake, 'queue')
@@ -192,31 +206,36 @@ it('tells an old post of the same words from the one Radio asks about', () => {
   const message = (extra = {}) => ({ seq: 1, kind: 'post', authorHost: 'x', author: human, body: 'Yes ❤', sentAt: now, ...extra })
   const read = (...messages: ReturnType<typeof message>[]) => ({ messages, outbox: [] })
   const nobody = { network: makers, personal: false }
-  expect(arrived(asked, read(message()), nobody)).toBe(true)
+  expect(cameOf(asked, read(message()), nobody)).toBe('arrived')
   // Another computer's copy of the room gives the person here the kind of any person, so whose computer wrote it tells them apart.
   const key = { fingerprint: '2'.repeat(16), vouched: false, duplicateName: false }
   const own = { network: makers, personal: false, own: key }
   const person = (fingerprint: string) => message({ author: { kind: 'person', name: 'person' }, participant: { ...key, fingerprint } })
-  expect(arrived(asked, read(person('2'.repeat(16))), own)).toBe(true)
-  expect(arrived(asked, read(person('3'.repeat(16))), own)).toBe(false)
-  expect(arrived(asked, read(person('2'.repeat(16))), nobody)).toBe(false)
+  expect(cameOf(asked, read(person('2'.repeat(16))), own)).toBe('arrived')
+  expect(cameOf(asked, read(person('3'.repeat(16))), own)).toBe(null)
+  expect(cameOf(asked, read(person('2'.repeat(16))), nobody)).toBe(null)
   const unnamed = read(message({ author: { kind: 'person', name: 'person' } }))
-  expect(arrived(asked, unnamed, own)).toBe(false)
-  expect(arrived(asked, unnamed, nobody)).toBe(false)
+  expect(cameOf(asked, unnamed, own)).toBe(null)
+  expect(cameOf(asked, unnamed, nobody)).toBe(null)
   // Every computer of the personal network is the person's, and Radio lists no names there.
   const among = (network: string) => read(message({ author: { kind: 'person', name: 'person' }, participant: { ...key, network } }))
-  expect(arrived(asked, among(home), { network: home, personal: true })).toBe(true)
-  expect(arrived(asked, among(makers), { network: home, personal: true })).toBe(false)
-  expect(arrived(asked, unnamed, { network: home, personal: true })).toBe(false)
+  expect(cameOf(asked, among(home), { network: home, personal: true })).toBe('arrived')
+  expect(cameOf(asked, among(makers), { network: home, personal: true })).toBe(null)
+  expect(cameOf(asked, unnamed, { network: home, personal: true })).toBe(null)
   // What waits is this computer's, but may be an assistant's here.
-  const waits = (kind: string) => ({ messages: [], outbox: [{ id: '1', kind: 'post', author: { kind, name: 'sam' }, body: 'Yes ❤', sentAt: now, state: 'waiting' as const }] })
-  expect(arrived(asked, waits('human'), nobody)).toBe(true)
-  expect(arrived(asked, waits('helper'), nobody)).toBe(false)
-  expect(arrived(asked, read(message({ sentAt: now - 1 })), own)).toBe(false)
-  expect(arrived(asked, read(message({ body: 'Yes' })), own)).toBe(false)
-  expect(arrived(asked, read(message({ kind: 'status_set' })), own)).toBe(false)
-  expect(arrived(asked, read(message({ author: { kind: 'helper', name: 'sam' } })), own)).toBe(false)
-  expect(arrived(asked, read(), own)).toBe(false)
+  const waits = (kind: string, state: 'waiting' | 'delivered' | 'unreachable' = 'waiting') => ({ messages: [], outbox: [{ id: '1', kind: 'post', author: { kind, name: 'sam' }, body: 'Yes ❤', sentAt: now, state }] })
+  expect(cameOf(asked, waits('human'), nobody)).toBe('arrived')
+  expect(cameOf(asked, waits('helper'), nobody)).toBe(null)
+  expect(cameOf(asked, waits('human', 'delivered'), nobody)).toBe('arrived')
+  expect(cameOf(asked, waits('human', 'unreachable'), nobody)).toBe('unreachable')
+  expect(cameOf(asked, waits('helper', 'unreachable'), nobody)).toBe(null)
+  // One that arrived late after all stands in the room.
+  expect(cameOf(asked, { ...waits('human', 'unreachable'), messages: [message()] }, nobody)).toBe('arrived')
+  expect(cameOf(asked, read(message({ sentAt: now - 1 })), own)).toBe(null)
+  expect(cameOf(asked, read(message({ body: 'Yes' })), own)).toBe(null)
+  expect(cameOf(asked, read(message({ kind: 'status_set' })), own)).toBe(null)
+  expect(cameOf(asked, read(message({ author: { kind: 'helper', name: 'sam' } })), own)).toBe(null)
+  expect(cameOf(asked, read(), own)).toBe(null)
 })
 it('says who the person posts as, and what an external network sees', async () => {
   const w = await open(radio().fake, 'queue')
@@ -266,6 +285,13 @@ it('gives a refusal in plain words and keeps the text', async () => {
   expect(w.get('.invalid-feedback').text()).toBe("A moderator muted this computer in this room, so you can't post here now.")
   expect(typed(w)).toBe('Hello')
   expect(w.find('.card-footer [role=status]').exists()).toBe(false)
+})
+it('keeps a network’s name apart from the words of a refusal', async () => {
+  const w = await open(radio({}, { post: { ok: false, error: 'that network was left' }, create_room: { ok: false, error: 'that network was left' } }).fake, 'swap')
+  await write(w, 'Hello')
+  expect(w.get('.invalid-feedback').text()).toBe('This computer left \u2068makers\u2069, so nothing can be written there.')
+  await newRoom(w, 'Tools', studio)
+  expect(form(w).get('.invalid-feedback').text()).toBe('This computer left \u2068studio\u2069, so nothing can be written there.')
 })
 it('takes an answer that says neither posted, waiting nor asking for no answer', async () => {
   const w = await open(radio({}, { post: { ok: true, held: true, held_id: 'x' } }).fake, 'swap')
@@ -464,6 +490,60 @@ it('keeps an interjection through a failed read and past the end, until it arriv
   expect(sentTo(fake, 'post')).toHaveLength(1)
   has.messages.council = [post(1, 'Mind the budget', { author: { kind: 'person', name: 'person' }, participant: { fingerprint: '2'.repeat(16) } })]; await tick()
   expect(w.find('textarea').exists()).toBe(false)
+})
+/** An interjection on its way until `finish`, in a deliberation whose state can't be read from then on, until `back`. */
+async function interjecting() {
+  let lost = false
+  let finish!: (answer: Record<string, unknown>) => void
+  const { fake, has } = radio(council, { ...panel, deliberation_state: request => lost && request?.room === 'council' ? { ok: false, error: 'busy' } : panel.deliberation_state(request),
+    post: () => new Promise(resolve => { finish = resolve }) })
+  const w = await open(fake, 'council')
+  await write(w, 'Mind the budget')
+  lost = true; await tick()
+  expect(w.find('textarea').exists()).toBe(false)
+  return { w, fake, has, finish: async (answer: Record<string, unknown>) => { finish(answer); await flushPromises() }, back: async () => { lost = false; await tick() } }
+}
+it('empties the box when an interjection is taken while the deliberation can’t be read', async () => {
+  const { w, finish, back } = await interjecting()
+  await finish({ ok: true, seq: 1 }); await back()
+  expect(typed(w)).toBe('')
+  expect(w.find('.card-footer [role=status]').exists()).toBe(false)
+})
+it('says Radio asks about an interjection it answered while the deliberation couldn’t be read', async () => {
+  const { w, has, finish, back } = await interjecting()
+  await finish({ ok: true, confirming: true }); await back()
+  expect(typed(w)).toBe('Mind the budget')
+  expect(w.get('.card-footer [role=status]').text()).toContain('Radio asks you about this')
+  has.outbox.council = [waiting('Mind the budget')]; await tick()
+  expect(typed(w)).toBe('')
+})
+it('says why an interjection was refused while the deliberation couldn’t be read', async () => {
+  const { w, finish, back } = await interjecting()
+  await finish({ ok: false, error: 'a moderator muted this computer in that room' }); await back()
+  expect(typed(w)).toBe('Mind the budget')
+  expect(w.get('.invalid-feedback').text()).toBe("A moderator muted this computer in this room, so you can't post here now.")
+})
+it('sends an interjection once, though the box goes and comes back while it is on its way', async () => {
+  const { w, fake, finish, back } = await interjecting()
+  await back()
+  expect(typed(w)).toBe('Mind the budget')
+  expect(w.get('textarea').attributes('readonly')).toBeDefined()
+  expect(w.findAll('button').find(button => button.text() === 'Interject')!.attributes('disabled')).toBeDefined()
+  await w.get('textarea').trigger('keydown', { key: 'Enter', ctrlKey: true }); await flushPromises()
+  expect(sentTo(fake, 'post')).toHaveLength(1)
+  await finish({ ok: true, seq: 1 })
+  expect(typed(w)).toBe('')
+  expect(w.get('textarea').attributes('readonly')).toBeUndefined()
+})
+it('keeps what the person wrote since, when an asked interjection arrives, and forgets what was asked', async () => {
+  const { fake, has } = radio(council, panel)
+  const w = await open(fake, 'council')
+  await write(w, 'Mind the budget')
+  await w.get('textarea').setValue('And the frost')
+  has.messages.council = [post(1, 'Mind the budget', { participant: { fingerprint: '2'.repeat(16) } })]; await tick()
+  expect(typed(w)).toBe('And the frost')
+  await w.get('textarea').setValue('Mind the budget')
+  expect(w.find('.card-footer [role=status]').exists()).toBe(false)
 })
 it('offers no way to interject in a network that was left', async () => {
   const w = await open(radio(council, { ...panel, network_list: { ok: true, networks: [network(makers, 'makers', 'external', { state: 'left' })] } }).fake, 'council')

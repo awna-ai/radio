@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useId, watch } from 'vue'
-import { local, networkLabel, shared, type Network } from '../networks'
+import { apart, local, networkLabel, shared, type Network } from '../networks'
 import { refusalWords } from '../refusals'
 import { createRoom, roomKey } from '../rooms'
 import { isRoomId, roomIdFrom } from '../roomIds'
@@ -42,13 +42,11 @@ async function submit(): Promise<void> {
       ? "Radio isn't reachable, so the room wasn't opened."
       : reason instanceof RadioError && reason.kind === 'unreadable'
         ? "Radio's answer couldn't be read; check the room list before trying again."
-        : refusalWords((reason as Error).message, networkLabel(at.network, props.networks))
+        : refusalWords((reason as Error).message, apart(networkLabel(at.network, props.networks)))
   } finally { sending.value = false }
   if (outcome === 'asked') asked.value = roomKey(at)
   else if (outcome === 'opened') props.onCreated(roomKey(at))
 }
-/** A network's name is its founder's words, so it is kept apart from the words around it. An option holds no element to do that. */
-function apart(text: string): string { return `\u2068${text}\u2069` }
 </script>
 
 <template>

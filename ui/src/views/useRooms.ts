@@ -1,6 +1,6 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { groupRooms, local, shared, type Network } from '../networks'
-import { arrived, type Asked, type Sent } from '../posting'
+import { cameOf, type Asked, type Sent } from '../posting'
 import { readListed, readMessages, readStatus, readPanel, roomKey, type Room, type Message, type OutboxEntry, type StatusLine, type PanelState } from '../rooms'
 import { RadioError, type RadioTransport } from '../transport'
 import { createSeen, localSeenStore } from '../seen'
@@ -95,7 +95,9 @@ export function useRooms(transport: RadioTransport, person: () => string) {
           messages.value = read.messages
           outbox.value = read.outbox
           const ask = asks.value.get(room.key)
-          if (ask && arrived(ask, read, here(room.network, networks.value))) written(room.key, ask.body)
+          const came = ask ? cameOf(ask, read, here(room.network, networks.value)) : null
+          if (ask && came === 'arrived') written(room.key, ask.body)
+          else if (ask && came === 'unreachable') ask.gaveUp = true
           note.value = read.note
           loaded = true
           // Radio leaves some numbers of a network's room out, so the last message's own can be below the room's.
