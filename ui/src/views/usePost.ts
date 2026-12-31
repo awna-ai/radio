@@ -1,8 +1,11 @@
 import { computed, ref, watch, type Ref } from 'vue'
-import { postAsPerson } from '../rooms'
+import { networkLabel, type Network } from '../networks'
+import { postAsPerson, roomKey, type RoomAt } from '../rooms'
+import type { Sent } from '../posting'
+import { refusalWords } from '../refusals'
 import { RadioError, type RadioTransport } from '../transport'
 
-export function usePost(transport: RadioTransport, room: () => string, person: () => string, text: Ref<string>, sent: (event: { room: string; body: string }) => void) {
+export function usePost(transport: RadioTransport, room: () => RoomAt, networks: () => Network[], person: () => string, text: Ref<string>, sent: (event: Sent) => void) {
   const sending = ref(false)
   const error = ref<string | null>(null)
   const tooLong = computed(() => new TextEncoder().encode(text.value).length > 4096)
@@ -11,17 +14,19 @@ export function usePost(transport: RadioTransport, room: () => string, person: (
   async function send(): Promise<void> {
     if (disabled.value) return
     sending.value = true
+    error.value = null
     const body = text.value
-    const id = room()
+    const { id, network } = room()
+    const at = Math.floor(Date.now() / 1000)
     try {
-      await postAsPerson(transport, id, person(), body)
-      sent({ room: id, body })
+      const outcome = await postAsPerson(transport, { id, network }, person(), body)
+      sent({ room: roomKey({ id, network }), body, at, outcome })
     } catch (reason) {
       error.value = reason instanceof RadioError && reason.kind === 'unreachable'
         ? "Radio isn't reachable, so nothing was sent."
         : reason instanceof RadioError && reason.kind === 'unreadable'
           ? "Radio's answer couldn't be read; check the room before sending again."
-          : `Radio refused it: ${(reason as Error).message}`
+          : refusalWords((reason as Error).message, networkLabel(network, networks()))
     } finally { sending.value = false }
   }
   function keydown(event: KeyboardEvent): void {

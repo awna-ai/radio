@@ -1,16 +1,29 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { IconHandStop } from '@tabler/icons-vue'
+import { local, type Network } from '../networks'
+import { arrived, type Asked } from '../posting'
+import type { Participant } from '../quotes'
+import type { Message, OutboxEntry, Room } from '../rooms'
 import { radioTransport } from '../transport'
 import { useRadioWords } from '../words'
+import AskedNote from './AskedNote.vue'
+import PostAs from './PostAs.vue'
 import { usePost } from './usePost'
-const props = defineProps<{ room: string; onSent: () => unknown }>()
+const props = defineProps<{ room: string; place: Pick<Room, 'network' | 'scope' | 'sharedWith'>; networks: Network[]; own?: Participant; messages: Message[]; outbox: OutboxEntry[]; onSent: () => unknown }>()
 const words = useRadioWords()
 const text = ref('')
-const { sending, error, tooLong, disabled, send, keydown } = usePost(radioTransport.useBackend(), () => props.room, () => words.person, text, event => {
-  if (text.value === event.body) text.value = ''
+const asked = ref<Asked | null>(null)
+function written(body: string): void {
+  asked.value = null
+  if (text.value === body) text.value = ''
+}
+const { sending, error, tooLong, disabled, send, keydown } = usePost(radioTransport.useBackend(), () => ({ id: props.room, network: props.place.network }), () => props.networks, () => words.person, text, event => {
+  if (event.outcome === 'asked') asked.value = event
+  else written(event.body)
   props.onSent()
 })
+watch(() => [props.messages, props.outbox] as const, ([messages, outbox]) => { if (asked.value && arrived(asked.value, { messages, outbox })) written(asked.value.body) })
 </script>
 
 <template>
@@ -20,7 +33,9 @@ const { sending, error, tooLong, disabled, send, keydown } = usePost(radioTransp
       <textarea id="radio-interject" v-model="text" :readonly="sending" class="form-control" rows="2" placeholder="Add something every seat should know" @keydown="keydown" />
       <button class="btn btn-primary" type="button" :disabled="disabled" @click="send"><IconHandStop class="icon me-1" />Interject</button>
     </div>
-    <div class="form-hint" :class="{ 'text-danger': tooLong }">{{ tooLong ? 'A message can be at most 4 KB.' : `The ${words.deliberation.toLowerCase()} keeps going. Your words reach each seat on its next turn.` }}</div>
-    <div v-if="error" class="invalid-feedback d-block">{{ error }}</div>
+    <div v-if="tooLong" class="form-hint text-danger">A message can be at most 4 KB.</div>
+    <div v-else class="form-hint text-break">{{ `The ${words.deliberation.toLowerCase()} keeps going. Your words reach each seat on its next turn.` }}<template v-if="place.network !== local">{{ ' ' }}<PostAs :room="place" :networks="networks" :own="own" /></template></div>
+    <AskedNote v-if="asked?.body === text">Until you choose Post there, nothing is sent and your words stay here.</AskedNote>
+    <div v-if="error" class="invalid-feedback d-block text-break">{{ error }}</div>
   </div>
 </template>

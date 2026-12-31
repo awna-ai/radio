@@ -1,10 +1,11 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { local, readNetworks, shared, type Network } from '../networks'
-import { findRoom, readPanel, type Message, type PanelState, type Room } from '../rooms'
+import { findRoom, readPanel, type Message, type OutboxEntry, type PanelState, type Room } from '../rooms'
 import { readResult, type PanelResult } from '../results'
 import { groupRounds } from '../panels'
 import { RadioError, type RadioTransport } from '../transport'
 import { readOn } from './conversation'
+import { useOwn } from './useOwn'
 
 /** A deliberation's room, with its network, since an id can pass to another network's room. */
 export interface PanelRef { id: string; network: string }
@@ -12,6 +13,7 @@ export interface PanelRef { id: string; network: string }
 export function usePanel(transport: RadioTransport, room: string, person: () => string, network = local) {
   const panel = ref<PanelState | null>(null)
   const messages = ref<Message[]>([])
+  const outbox = ref<OutboxEntry[]>([])
   const note = ref<string | null>(null)
   const networks = ref<Network[]>([])
   /** Where the room is. Until Radio says, a network's room counts as one nobody trusts. */
@@ -24,6 +26,8 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
   const conversationError = ref<string | null>(null)
   const now = ref(Date.now() / 1000)
   const groups = computed(() => panel.value ? groupRounds(messages.value, panel.value) : [])
+  const { own, learnOwn } = useOwn(transport)
+  let learned = false
   let loaded = false
   let knownTitle = false
   let titleAttempts = 0
@@ -51,6 +55,7 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
         readOn(transport, { id: room, network, scope: place.value.scope }, person(), loaded ? messages.value : null, current).then(read => {
           if (read === null) return
           messages.value = read.messages
+          outbox.value = read.outbox
           note.value = read.note
           if (read.place) place.value = read.place
           loaded = true
@@ -79,6 +84,7 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
         })(),
       ])
       if (!current()) return
+      if (!learned && networks.value.length) { learned = true; void learnOwn(place.value, networks.value) }
       const failed = reads.find(answer => answer.status === 'rejected')
       conversationError.value = failed?.status === 'rejected' ? String(failed.reason.message) : null
     } catch (reason) { if (current()) error.value = reason as RadioError }
@@ -94,5 +100,5 @@ export function usePanel(transport: RadioTransport, room: string, person: () => 
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { panel, messages, result, title, created, loading, error, conversationError, now, groups, cycle, place, networks, note }
+  return { panel, messages, outbox, own, result, title, created, loading, error, conversationError, now, groups, cycle, place, networks, note }
 }

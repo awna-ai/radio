@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { RadioScreen, radioTransport, type RadioTransport } from '../src/index'
+import { postAsPerson } from '../src/rooms'
 import { daemon, startRadio, type LiveRadio } from './live-radio'
 import { refusal, screenOps } from './screen-ops'
 
@@ -125,7 +126,7 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     expect((await app('code_list', {})).codes).toEqual([])
   })
 
-  it('shows a network’s room and its deliberation, whose computer wrote there, and no way to post', async () => {
+  it('shows a network’s room and its deliberation, whose computer wrote there, and who the person would post as', async () => {
     const { network } = await app('network_init', { name: 'grove', scope: 'internal' })
     await app('create_room', { room: 'swap', title: 'Swap', network: network.id, author: juniper })
     await app('post', { room: 'swap', author: juniper, body: 'Bean seeds here', networks: true })
@@ -141,12 +142,33 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
       expect(wrapper.get('.card-body.border-bottom .font-monospace').text()).toMatch(/^[0-9a-f]{16}$/)
     })
     expect(wrapper.get('.col-lg-8 .card-header').text()).toContain('grove · relay only')
-    expect(wrapper.find('textarea').exists()).toBe(false)
+    // Nothing here is sent: Radio would ask the person at this computer in a real alert.
+    await until(() => expect(wrapper.get('.col-lg-8 .card-footer .form-hint').text()).toMatch(/^You post as “sam” from this computer, which has no name in\s+grove\. Radio asks you first, in its own alert\.$/))
     await until(() => expect(named('.list-group-item', 'Beds').text()).toContain('Round 1'))
     await named('.list-group-item', 'Beds').trigger('click')
     await until(() => expect(wrapper.get('.col-lg-8 .card-header').text()).toContain('grove'))
     expect(wrapper.find('.alert-danger').exists()).toBe(false)
-    expect(wrapper.find('textarea').exists()).toBe(false)
+    await until(() => expect(wrapper.get('.col-lg-8 .card-footer .form-hint').text()).toContain('has no name in'))
+  })
+
+  it('opens a room among the person’s own computers and posts in it, and only there', async () => {
+    const { networks } = await app('network_list', {})
+    const personal = networks.find((network: { scope: string }) => network.scope === 'personal').id
+    await open('Rooms')
+    await until(() => named('button', 'New room'))
+    await named('button', 'New room').trigger('click')
+    await until(() => expect(wrapper.find('form select').exists()).toBe(true))
+    await wrapper.get('form input').setValue('Trip')
+    await wrapper.get('form select').setValue(personal)
+    await wrapper.get('form').trigger('submit')
+    await until(() => expect(wrapper.find('.col-lg-8 .card-title').text()).toBe('Trip'))
+    expect(wrapper.get('.card-footer .form-hint').text()).toContain('all of your computers in this network show it')
+    await wrapper.get('textarea').setValue('Tickets are booked')
+    await named('button', 'Send').trigger('click')
+    await until(() => expect(wrapper.get('.chat-bubble-me').text()).toContain('Tickets are booked'))
+    expect(await app('read', { room: 'trip', networks: true })).toMatchObject({ room_network: personal, messages: [{ kind: 'post', author: { kind: 'human', name: 'sam' }, body: 'Tickets are booked' }] })
+    // Refused before Radio would ask anybody: the room of that id is another network's.
+    await expect(postAsPerson(transport, { id: 'swap', network: personal }, 'sam', 'Hello')).rejects.toThrow('the room is in another network')
   })
 
   it('draws a quote the person brought in from another network', async () => {

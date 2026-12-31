@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { createRoom, readRooms, readMessages, readStatus, readPanel, postAsPerson } from '../src/rooms'
+import { createRoom, readRooms, readMessages, readRoom, readStatus, readPanel, postAsPerson } from '../src/rooms'
 import { fixture, fixtureTransport } from './fake-transport'
 
 const reader = { kind: 'human', name: 'sam' }
+const garden = { id: 'garden', network: 'local' }
 describe('room readers', () => {
   it('reads the recorded rooms', async () => {
     expect(await readRooms(fixtureTransport({ list_rooms: fixture('08-list_rooms') }))).toEqual([
@@ -42,9 +43,9 @@ describe('room readers', () => {
   })
   it('posts exactly what the person typed and carries a refusal', async () => {
     const fake = fixtureTransport({ post: fixture('04-post') })
-    await postAsPerson(fake, 'garden', 'sam', ' Hi ')
+    await expect(postAsPerson(fake, garden, 'sam', ' Hi ')).resolves.toBe('posted')
     expect(fake.calls).toEqual([{ op: 'post', request: { room: 'garden', author: { kind: 'human', name: 'sam' }, body: ' Hi ' } }])
-    await expect(postAsPerson(fixtureTransport({ post: fixture('12-post_refused') }), 'garden', 'sam', 'Hi')).rejects.toMatchObject({ kind: 'refused', message: 'not a member' })
+    await expect(postAsPerson(fixtureTransport({ post: fixture('12-post_refused') }), garden, 'sam', 'Hi')).rejects.toMatchObject({ kind: 'refused', message: 'not a member' })
   })
 })
 
@@ -89,12 +90,32 @@ it.each([[{}, 50], [{ since: 0 }, 500], [{ limit: 2 }, 2], [{ since: 0, limit: 1
   expect(messages.at(-1)!.seq).toBe(501)
 })
 
+it('takes a post that waits for its room’s home as sent, and one Radio asks about as asked', async () => {
+  const at = { id: 'swap', network: 'a' }
+  const answered = (answer: Record<string, unknown>) => postAsPerson(fixtureTransport({ post: { ok: true, ...answer } }), at, 'sam', 'Hi')
+  await expect(answered({ queued: true, post_id: '0'.repeat(32) })).resolves.toBe('posted')
+  await expect(answered({ confirming: true })).resolves.toBe('asked')
+  for (const answer of [{}, { queued: true }, { held: true, held_id: 'x' }, { confirming: 'yes' }]) await expect(answered(answer)).rejects.toMatchObject({ kind: 'unreadable' })
+})
+const entry = { kind: 'post', post_id: '1', author_host: 'x', author: reader, body: 'Hi', sent_at: 1700000000, seq: null, delivered_at: null, unreachable: false }
+it('reads what waits for a room’s home, and an entry of an older Radio, which says no kind', async () => {
+  const { kind: _, ...older } = entry
+  const read = await readRoom(fixtureTransport({ read: { ok: true, messages: [], outbox: [older, { ...entry, seq: 3 }, { ...entry, seq: 3, unreachable: true, kind: 'status_set', key: 'mood' }] } }), 'garden', 'sam')
+  const read1 = { id: '1', kind: 'post', author: reader, body: 'Hi', sentAt: 1700000000 }
+  expect(read.outbox).toEqual([{ ...read1, state: 'waiting' }, { ...read1, state: 'delivered' }, { ...read1, kind: 'status_set', key: 'mood', state: 'unreachable' }])
+  expect((await readRoom(fixtureTransport({ read: { ok: true, messages: [] } }), 'garden', 'sam')).outbox).toEqual([])
+})
+it.each([['post_id', 1], ['kind', 1], ['body', undefined], ['sent_at', '1'], ['key', 1], ['unreachable', undefined], ['seq', 'x'], ['author', { name: 'sam' }]])('refuses a waiting entry whose %s is %j', async (field, value) => {
+  await expect(readRoom(fixtureTransport({ read: { ok: true, messages: [], outbox: [{ ...entry, [field]: value }] } }), 'garden', 'sam')).rejects.toMatchObject({ kind: 'unreadable' })
+})
+it('refuses an outbox that is no list', async () => { await expect(readRoom(fixtureTransport({ read: { ok: true, messages: [], outbox: {} } }), 'garden', 'sam')).rejects.toMatchObject({ kind: 'unreadable' }) })
+const porch = { id: 'porch', network: 'local' }
 it('opens a room with exactly the typed id and title', async () => {
   const fake = fixtureTransport({ create_room: fixture('03-create_room') })
-  await expect(createRoom(fake, 'porch', 'Porch')).resolves.toBeUndefined()
+  await expect(createRoom(fake, porch, 'Porch')).resolves.toBe('opened')
   expect(fake.calls).toEqual([{ op: 'create_room', request: { room: 'porch', title: 'Porch' } }])
 })
 it('carries the refusal when the room already exists', async () => {
-  await expect(createRoom(fixtureTransport({ create_room: fixture('16-create_room_existing') }), 'porch', 'Porch'))
+  await expect(createRoom(fixtureTransport({ create_room: fixture('16-create_room_existing') }), porch, 'Porch'))
     .rejects.toMatchObject({ name: 'RadioError', kind: 'refused', message: 'the room already exists' })
 })

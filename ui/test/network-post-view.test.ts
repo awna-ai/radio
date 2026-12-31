@@ -1,0 +1,338 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import RadioScreen from '../src/RadioScreen.vue'
+import { arrived } from '../src/posting'
+import { radioTransport } from '../src/transport'
+import { fixture, fixtureTransport } from './fake-transport'
+
+const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
+const id = (letter: string) => letter.repeat(64)
+const [home, studio, makers, library] = ['a', 'b', 'c', 'd'].map(id) as [string, string, string, string]
+const network = (at: string, name: string, scope: string, extra = {}) => ({ id: at, name, scope, state: 'member', work_together: false, ...extra })
+const networks = [network(home, 'home', 'personal'), network(studio, 'studio', 'internal'), network(makers, 'makers', 'external'), network(library, 'library', 'external')]
+const room = (name: string, at: string, scope: string, extra = {}) => ({ id: name, home: 'test-host', title: name, created: 1700000000, last_seq: 0, network: at, scope, ...extra })
+const rooms = () => [room('garden', 'local', 'local'), room('handoff', home, 'personal'), room('queue', studio, 'internal'), room('swap', makers, 'external')]
+const now = 1_800_000_000
+const mounted: ReturnType<typeof mount>[] = []
+beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); vi.setSystemTime(now * 1000 + 700) })
+afterEach(() => { mounted.splice(0).forEach(w => w.unmount()); vi.useRealTimers() })
+
+const human = { kind: 'human', name: 'sam' }
+const post = (seq: number, body: string, extra = {}) => ({ seq, kind: 'post', author_host: 'test-host', author: human, body, sent_at: now, delivered_at: null, ...extra })
+const waiting = (body: string, extra = {}) => ({ kind: 'post', post_id: '0'.repeat(31) + '1', author_host: 'test-host', author: human, body, sent_at: now, seq: null, delivered_at: null, unreachable: false, ...extra })
+
+interface Held { messages: Record<string, Record<string, unknown>[]>; outbox: Record<string, Record<string, unknown>[]>; rooms: Record<string, any>[] }
+function radio(held: Partial<Held> = {}, overrides: Parameters<typeof fixtureTransport>[0] = {}) {
+  const has: Held = { messages: {}, outbox: {}, rooms: rooms(), ...held }
+  const labels = (request: Record<string, unknown> | undefined) => {
+    const at = has.rooms.find(item => item.id === request?.room)
+    return request?.networks ? { room_network: at?.network, room_scope: at?.scope } : {}
+  }
+  return { has, fake: fixtureTransport({
+    network_list: { ok: true, shared: false, networks },
+    list_rooms: request => ({ ok: true, rooms: request?.networks ? has.rooms : has.rooms.filter(item => item.network === 'local').map(({ network, scope, ...item }) => item) }),
+    read: request => {
+      const name = String(request?.room)
+      return { ok: true, messages: (has.messages[name] ?? []).filter(message => Number(message.seq) > Number(request?.since ?? 0)), ...(has.outbox[name] ? { outbox: has.outbox[name] } : {}), ...labels(request) }
+    },
+    status: request => ({ ok: true, status: [], ...labels(request) }),
+    deliberation_state: fixture('52-deliberation_state_plain_room'),
+    network_participant_list: { ok: true, network_participants: [
+      { computer: id('1'), participant: { fingerprint: '1'.repeat(16), name: 'Mara' } }, { computer: id('2'), own: true, participant: { fingerprint: '2'.repeat(16), name: 'Jordan' } },
+    ] },
+    post: request => request?.network === undefined || request.network === home ? { ok: true, seq: 1 } : { ok: true, confirming: true },
+    create_room: request => request?.network === undefined || request.network === home ? { ok: true } : { ok: true, confirming: true },
+    ...overrides,
+  }) }
+}
+type Fake = ReturnType<typeof radio>['fake']
+function screen(fake: Fake) {
+  const w = mount(RadioScreen, { props: { words }, global: { provide: { [radioTransport.key as symbol]: fake } } })
+  mounted.push(w)
+  return w
+}
+type Screen = ReturnType<typeof screen>
+async function pick(w: Screen, name: string) { await w.findAll('.list-group-item').find(item => item.text().includes(name))!.trigger('click'); await flushPromises() }
+async function open(fake: Fake, name: string) { const w = screen(fake); await flushPromises(); await pick(w, name); return w }
+async function write(w: Screen, body: string) {
+  await w.get('textarea').setValue(body)
+  await w.findAll('button').find(button => button.text() === 'Send' || button.text() === 'Interject')!.trigger('click'); await flushPromises()
+}
+async function tick() { await vi.advanceTimersByTimeAsync(5000); await flushPromises() }
+const sentTo = (fake: Fake, op: string) => fake.calls.filter(call => call.op === op).map(call => call.request)
+const hint = (w: Screen) => w.get('.col-lg-8 .card-footer .form-hint').text().replace(/\s+/g, ' ')
+const typed = (w: Screen) => (w.get('textarea').element as HTMLTextAreaElement).value
+
+it('posts into a room of another of the person’s computers, naming the network, and clears the box', async () => {
+  const { fake } = radio()
+  const w = await open(fake, 'handoff')
+  await write(w, 'On my way')
+  expect(sentTo(fake, 'post')).toEqual([{ room: 'handoff', author: human, body: 'On my way', networks: true, network: home }])
+  expect(typed(w)).toBe('')
+  expect(w.find('[role=status]').exists()).toBe(false)
+})
+it('names no network for a room of this computer, as before', async () => {
+  const { fake } = radio()
+  const w = await open(fake, 'garden')
+  await write(w, 'Hello')
+  expect(sentTo(fake, 'post')).toEqual([{ room: 'garden', author: human, body: 'Hello' }])
+})
+it('keeps the text and says Radio asks first, until the post stands in the room', async () => {
+  const { fake, has } = radio()
+  const w = await open(fake, 'swap')
+  await write(w, 'Anyone have greens?')
+  expect(sentTo(fake, 'post')[0]).toMatchObject({ room: 'swap', networks: true, network: makers })
+  expect(typed(w)).toBe('Anyone have greens?')
+  expect(w.get('.card-footer [role=status]').text()).toBe('Radio is asking you about this in its own alert, for two minutes at most. Until you choose Post there, nothing is sent and your words stay here.')
+  await tick()
+  expect(typed(w)).toBe('Anyone have greens?')
+  has.messages.swap = [post(1, 'Anyone have greens?', { participant: { fingerprint: '2'.repeat(16) } })]
+  await tick()
+  expect(typed(w)).toBe('')
+  expect(w.find('.card-footer [role=status]').exists()).toBe(false)
+})
+it('takes the text out of the box once it waits for the computer that keeps the room', async () => {
+  const { fake, has } = radio()
+  const w = await open(fake, 'queue')
+  await write(w, 'Hello')
+  has.outbox.queue = [waiting('Hello')]
+  await tick()
+  expect(typed(w)).toBe('')
+  expect(w.get('.chat-bubble-me').text()).toContain('Sent, not delivered yet')
+})
+it('keeps what the person wrote since, when an asked text arrives', async () => {
+  const { fake, has } = radio()
+  const w = await open(fake, 'queue')
+  await write(w, 'Hello')
+  await w.get('textarea').setValue('Hello again')
+  expect(w.find('.card-footer [role=status]').exists()).toBe(false)
+  has.messages.queue = [post(1, 'Hello')]
+  await tick()
+  expect(typed(w)).toBe('Hello again')
+})
+it('keeps a room’s asked text while the person is in another room', async () => {
+  const { fake } = radio()
+  const w = await open(fake, 'swap')
+  await write(w, 'Greens?')
+  await pick(w, 'garden')
+  expect(typed(w)).toBe('')
+  expect(w.find('.card-footer [role=status]').exists()).toBe(false)
+  await pick(w, 'swap')
+  expect(typed(w)).toBe('Greens?')
+  expect(w.find('.card-footer [role=status]').exists()).toBe(true)
+})
+it('tells an old post of the same words from the one Radio asks about', () => {
+  const asked = { body: 'Yes ❤️\u200b', at: now }
+  const message = (extra = {}) => ({ seq: 1, kind: 'post', authorHost: 'x', author: human, body: 'Yes ❤', sentAt: now, ...extra })
+  const read = (...messages: ReturnType<typeof message>[]) => ({ messages, outbox: [] })
+  expect(arrived(asked, read(message()))).toBe(true)
+  // Another computer's copy of the room gives the person here the kind of any person.
+  expect(arrived(asked, read(message({ author: { kind: 'person', name: 'person' } })))).toBe(true)
+  expect(arrived(asked, read(message({ sentAt: now - 1 })))).toBe(false)
+  expect(arrived(asked, read(message({ body: 'Yes' })))).toBe(false)
+  expect(arrived(asked, read(message({ kind: 'status_set' })))).toBe(false)
+  expect(arrived(asked, read(message({ author: { kind: 'helper', name: 'sam' } })))).toBe(false)
+  expect(arrived(asked, read())).toBe(false)
+})
+it('says who the person posts as, and what an external network sees', async () => {
+  const w = await open(radio().fake, 'queue')
+  expect(hint(w)).toBe("You post as “sam” from “Jordan”, this computer's name in studio. Radio asks you first, in its own alert.")
+  await pick(w, 'swap')
+  expect(hint(w)).toBe("You post as “sam” from “Jordan”, this computer's name in makers. Radio asks you first, in its own alert. People there see that, and this network's own key, never your other networks.")
+  await pick(w, 'handoff')
+  expect(hint(w)).toBe('You post as yourself, and all of your computers in this network show it. Each assistant reads it before its next reply.')
+  await pick(w, 'garden')
+  expect(hint(w)).toBe('You post as yourself. Each assistant reads it before its next reply.')
+})
+it('says so where this computer has no name, and where Radio doesn’t tell it', async () => {
+  const none = await open(radio({}, { network_participant_list: { ok: true, network_participants: [{ computer: id('2'), own: true, participant: { fingerprint: '2'.repeat(16) } }] } }).fake, 'queue')
+  expect(hint(none)).toContain('You post as “sam” from this computer, which has no name in studio.')
+  const refused = await open(radio({}, { network_participant_list: { ok: false, error: 'busy' } }).fake, 'queue')
+  expect(hint(refused)).toContain('You post as “sam” from this computer, in studio.')
+})
+it('shows the name this computer took since, when a room is opened again', async () => {
+  let name = 'Jordan'
+  const w = await open(radio({}, { network_participant_list: () => ({ ok: true, network_participants: [{ computer: id('2'), own: true, participant: { fingerprint: '2'.repeat(16), name } }] }) }).fake, 'queue')
+  name = 'Robin'
+  await pick(w, 'garden')
+  await pick(w, 'queue')
+  expect(hint(w)).toContain('from “Robin”')
+})
+it('finds this computer among a large network’s, and stops asking in a very large one', async () => {
+  const page = Array.from({ length: 1000 }, (_, i) => ({ computer: i.toString(16).padStart(64, '0'), participant: { fingerprint: '3'.repeat(16) } }))
+  const own = { computer: id('9'), own: true, participant: { fingerprint: '9'.repeat(16), name: 'Jordan' } }
+  const { fake } = radio({}, { network_participant_list: request => ({ ok: true, network_participants: request?.after ? [own] : page }) })
+  expect(hint(await open(fake, 'queue'))).toContain('from “Jordan”')
+  expect(sentTo(fake, 'network_participant_list')).toEqual([{ network: studio, limit: 1000 }, { network: studio, limit: 1000, after: page[999]!.computer }])
+  const huge = radio({}, { network_participant_list: { ok: true, network_participants: page } }).fake
+  expect(hint(await open(huge, 'queue'))).toContain('from this computer, in studio')
+  expect(sentTo(huge, 'network_participant_list')).toHaveLength(10)
+})
+it('names the network a room is shared with', async () => {
+  const shared = [room('garden', 'local', 'local'), room('swap', makers, 'external', { shared_with: library })]
+  expect(hint(await open(radio({ rooms: shared }).fake, 'swap'))).toContain('People in library read it too.')
+})
+it('asks first in a personal room shared with a linked network', async () => {
+  const w = await open(radio({ rooms: [room('garden', 'local', 'local'), room('handoff', home, 'internal', { shared_with: studio })] }).fake, 'handoff')
+  expect(hint(w)).toBe('You post as “sam” from this computer, in Your computers. Radio asks you first, in its own alert. People in studio read it too.')
+})
+it('gives a refusal in plain words and keeps the text', async () => {
+  const w = await open(radio({}, { post: { ok: false, error: 'a moderator muted this computer in that room' } }).fake, 'swap')
+  await write(w, 'Hello')
+  expect(w.get('.invalid-feedback').text()).toBe("A moderator muted this computer in this room, so you can't post here now.")
+  expect(typed(w)).toBe('Hello')
+  expect(w.find('.card-footer [role=status]').exists()).toBe(false)
+})
+it('takes an answer that says neither posted, waiting nor asking for no answer', async () => {
+  const w = await open(radio({}, { post: { ok: true, held: true, held_id: 'x' } }).fake, 'swap')
+  await write(w, 'Hello')
+  expect(w.get('.invalid-feedback').text()).toBe("Radio's answer couldn't be read; check the room before sending again.")
+})
+it('offers no box in a network Radio doesn’t list, was left or removed this computer', async () => {
+  for (const [list, said] of [
+    [[], "Radio doesn't list this room's network, so the room is read only here."],
+    [[network(makers, 'makers', 'external', { state: 'left' })], 'This computer left makers, so its rooms are read only here.'],
+    [[network(makers, 'makers', 'external', { state: 'other' })], "Radio doesn't list this room's network, so the room is read only here."],
+  ] as const) {
+    const w = await open(radio({}, { network_list: { ok: true, networks: [...list] } }).fake, 'swap')
+    expect(w.find('textarea').exists()).toBe(false)
+    expect(w.get('.col-lg-8 .card-footer').text()).toBe(said)
+  }
+})
+it('shows what waits, what was delivered and what can’t reach the room, after the messages', async () => {
+  const { fake } = radio({ messages: { swap: [post(1, 'First')] }, outbox: { swap: [
+    waiting('Waits'), waiting('Arrived', { seq: 2, delivered_at: now }), waiting('Lost', { unreachable: true }),
+    waiting('Ready', { kind: 'status_set', key: 'mood', author: { kind: 'helper', name: 'fern' } }), waiting('mood', { kind: 'status_clear', key: 'mood' }), waiting('A quote.', { kind: 'quote' }),
+    waiting('From fern', { author: { kind: 'helper', name: 'fern' } }),
+  ] } })
+  const w = await open(fake, 'swap')
+  const bubbles = w.findAll('.chat-bubble').map(bubble => bubble.text().replace(/\s+/g, ' '))
+  expect(bubbles[0]).toContain('First')
+  expect(bubbles[1]).toContain('Waits'); expect(bubbles[1]).toContain('Sent, not delivered yet')
+  expect(bubbles[2]).toContain('Arrived'); expect(bubbles[2]).toMatch(/Delivered$/)
+  expect(bubbles[3]).toContain('Lost'); expect(bubbles[3]).toContain("Room unreachable. Radio doesn't send this again.")
+  expect(bubbles[4]).toContain('fern · helper'); expect(bubbles[4]).toContain('Sent, not delivered yet')
+  expect(w.findAll('.chat-bubble-me')).toHaveLength(4)
+  expect(w.findAll('.chat-bubbles > .text-center').map(line => line.text().replace(/\s+/g, ' '))).toEqual([
+    'fern · helper set mood: Ready · Sent, not delivered yet', 'You cleared mood · Sent, not delivered yet', 'You brought in a quote · Sent, not delivered yet',
+  ])
+})
+it('draws the newest that wait where very many do, and counts the rest', async () => {
+  const w = await open(radio({ outbox: { swap: Array.from({ length: 60 }, (_, i) => waiting(`Post ${i}.`, { post_id: String(i).padStart(32, '0') })) } }).fake, 'swap')
+  expect(w.findAll('.chat-bubble')).toHaveLength(50)
+  expect(w.get('.chat-bubble').text()).toContain('Post 10.')
+  expect(w.get('.chat-bubbles .text-center').text()).toBe('10 earlier ones from this computer are not shown.')
+})
+it('says a full network takes no post', async () => {
+  const full = [network(makers, 'makers', 'external', { rooms_full: true })]
+  const w = await open(radio({}, { network_list: { ok: true, networks: full } }).fake, 'swap')
+  expect(w.get('.col-lg-8 .card').text()).toContain('so new messages don’t arrive and nothing can be written there.')
+})
+it('drops the outbox of the room before when another is opened, though that one can’t be read', async () => {
+  const w = await open(radio({}, { read: request => request?.room === 'swap'
+    ? { ok: true, messages: [], outbox: [waiting('Waits')], room_network: makers, room_scope: 'external' } : { ok: false, error: 'busy' } }).fake, 'swap')
+  expect(w.text()).toContain('Waits')
+  await pick(w, 'garden')
+  expect(w.text()).not.toContain('Waits')
+})
+
+const form = (w: Screen) => w.get('form')
+async function newRoom(w: Screen, title: string, where?: string) {
+  await w.findAll('button').find(button => button.text() === 'New room')!.trigger('click')
+  await form(w).get('input').setValue(title)
+  if (where !== undefined) await form(w).get('select').setValue(where)
+  await form(w).trigger('submit'); await flushPromises()
+}
+it('opens a room on this computer unless the person picks a network', async () => {
+  const { fake } = radio()
+  const w = screen(fake); await flushPromises()
+  await newRoom(w, 'Tool shed')
+  expect(sentTo(fake, 'create_room')).toEqual([{ room: 'tool-shed', title: 'Tool shed' }])
+  expect(w.find('form').exists()).toBe(false)
+})
+it('offers the networks this computer is in, each with how far it is trusted', async () => {
+  const w = screen(radio({}, { network_list: { ok: true, networks: [...networks, network(id('e'), 'old', 'internal', { state: 'left' })] } }).fake); await flushPromises()
+  await w.findAll('button').find(button => button.text() === 'New room')!.trigger('click')
+  expect(w.findAll('option').map(option => option.text().replace(/[\u2068\u2069]/g, ''))).toEqual(['This computer: only you, here', 'Your computers (personal)', 'studio (internal)', 'makers (external)', 'library (external)'])
+  expect((w.get('select').element as HTMLSelectElement).value).toBe('local')
+})
+it('offers no choice where this computer is in no network', async () => {
+  const w = screen(radio({}, { network_list: { ok: true, networks: [] } }).fake); await flushPromises()
+  await w.findAll('button').find(button => button.text() === 'New room')!.trigger('click')
+  expect(w.find('select').exists()).toBe(false)
+})
+it('opens a room among the person’s own computers at once', async () => {
+  const { fake, has } = radio()
+  const w = screen(fake); await flushPromises()
+  has.rooms.push(room('trip', home, 'personal'))
+  await newRoom(w, 'Trip', home)
+  expect(sentTo(fake, 'create_room')).toEqual([{ room: 'trip', title: 'Trip', network: home }])
+  expect(w.find('form').exists()).toBe(false)
+  expect(w.get('.col-lg-8 .card-title').text()).toBe('trip')
+})
+it('waits for the person’s yes to a room in another network, then opens it', async () => {
+  const { fake, has } = radio()
+  const w = screen(fake); await flushPromises()
+  await newRoom(w, 'Tools', studio)
+  expect(form(w).get('[role=status]').text()).toBe('Radio is asking you about this in its own alert, for two minutes at most. The room opens here once you say yes there. Until then nothing is opened.')
+  await tick()
+  expect(w.find('form').exists()).toBe(true)
+  // A room of the same id in another network is not the one that was asked for.
+  has.rooms.push(room('tools', makers, 'external', { title: 'Theirs' })); await tick()
+  expect(w.find('form').exists()).toBe(true)
+  has.rooms.push(room('tools', studio, 'internal', { title: 'Ours' })); await tick()
+  expect(w.find('form').exists()).toBe(false)
+  expect(w.get('.col-lg-8 .card-title').text()).toBe('Ours')
+})
+it('opens the first room of all once the person says yes, and closes its form', async () => {
+  const { fake, has } = radio({ rooms: [] })
+  const w = screen(fake); await flushPromises()
+  await newRoom(w, 'Tools', studio)
+  has.rooms.push(room('tools', studio, 'internal', { title: 'Ours' })); await tick()
+  expect(w.find('form').exists()).toBe(false)
+  expect(w.get('.col-lg-8 .card-title').text()).toBe('Ours')
+})
+it('leaves the person where they are when an asked room opens after they closed the form', async () => {
+  const { fake, has } = radio()
+  const w = screen(fake); await flushPromises()
+  await newRoom(w, 'Tools', studio)
+  await form(w).findAll('button').find(button => button.text() === 'Close')!.trigger('click')
+  has.rooms.push(room('tools', studio, 'internal')); await tick()
+  expect(w.get('.col-lg-8 .card-title').text()).toBe('garden')
+})
+it('says who gets into a new room, and takes the note back once the form changes', async () => {
+  const w = screen(radio().fake); await flushPromises()
+  await newRoom(w, 'Tools', studio)
+  expect(form(w).get('.form-hint').text()).toBe("Radio asks you first, in its own alert. Only this computer is in the room until others are invited, which this screen can't do yet.")
+  await form(w).get('input').setValue('Tools two')
+  expect(form(w).find('[role=status]').exists()).toBe(false)
+  await form(w).get('select').setValue(home)
+  expect(form(w).get('.form-hint').text()).toBe('All of your computers in this network get the room.')
+})
+it('gives a refused room in plain words', async () => {
+  const w = screen(radio({}, { create_room: { ok: false, error: 'the room already exists' } }).fake); await flushPromises()
+  await newRoom(w, 'Tools', studio)
+  expect(form(w).get('.invalid-feedback').text()).toBe('A room of this id exists already, here or in one of your networks. Choose another id.')
+})
+
+const council = { rooms: [room('garden', 'local', 'local'), room('council', makers, 'external')] }
+const panel = { deliberation_state: (request: Record<string, unknown> | undefined) => request?.room === 'council' ? { ...fixture('47-deliberation_state'), room_network: makers } : fixture('52-deliberation_state_plain_room'),
+  deliberation_result: { ok: false, error: 'no round has finished yet' } }
+it('interjects in a network’s deliberation the same way', async () => {
+  const { fake, has } = radio(council, panel)
+  const w = await open(fake, 'council')
+  expect(hint(w)).toBe("The panel keeps going. Your words reach each seat on its next turn. You post as “sam” from “Jordan”, this computer's name in makers. Radio asks you first, in its own alert. People there see that, and this network's own key, never your other networks.")
+  await write(w, 'Mind the budget')
+  expect(sentTo(fake, 'post')).toEqual([{ room: 'council', author: human, body: 'Mind the budget', networks: true, network: makers }])
+  expect(typed(w)).toBe('Mind the budget')
+  expect(w.get('.card-footer [role=status]').text()).toContain('Radio is asking you about this')
+  has.outbox.council = [waiting('Mind the budget')]; await tick()
+  expect(typed(w)).toBe('')
+  expect(w.find('.card-footer [role=status]').exists()).toBe(false)
+  expect(w.get('.col-lg-8 .chat-bubble').text()).toContain('Sent, not delivered yet')
+})
+it('offers no way to interject in a network that was left', async () => {
+  const w = await open(radio(council, { ...panel, network_list: { ok: true, networks: [network(makers, 'makers', 'external', { state: 'left' })] } }).fake, 'council')
+  expect(w.find('textarea').exists()).toBe(false)
+  expect(w.get('.col-lg-8 .card-footer').text()).toBe('This computer left makers, so its rooms are read only here.')
+})

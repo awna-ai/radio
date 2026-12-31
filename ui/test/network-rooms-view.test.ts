@@ -72,13 +72,12 @@ it('says a network was left, and that its rooms are read only', async () => {
   await w.findAll('.list-group-item').find(item => item.text().includes('queue'))!.trigger('click'); await flushPromises()
   expect(w.get('.card-footer').text()).toBe('This computer was removed from studio, so its rooms are read only here.')
 })
-it('warns above an external room only, and offers no way to post in a network’s room yet', async () => {
+it('warns above an external room only', async () => {
   const fake = radio([room('garden', 'local', 'local'), room('queue', studio, 'internal'), room('swap', makers, 'external'), room('gone', id('e'), 'unknown')])
   const w = await open(fake, 'swap')
   expect(w.get('.alert-warning').text()).toContain('What people write here comes from outside your trusted networks.')
   expect(w.get('.col-lg-8 .card-header').text().replace(/\s+/g, ' ')).toBe('swapExternal makers · relay only')
-  expect(w.find('textarea').exists()).toBe(false)
-  expect(w.get('.card-footer').text()).toBe("This screen can't post in a network's room yet.")
+  expect(w.find('textarea').exists()).toBe(true)
   await w.findAll('.list-group-item').find(item => item.text().includes('gone'))!.trigger('click'); await flushPromises()
   expect(w.find('.alert-warning').exists()).toBe(true)
   for (const name of ['queue', 'garden']) {
@@ -218,7 +217,7 @@ it('keeps two rooms of one id apart', async () => {
   await w.findAll('.list-group-item')[1]!.trigger('click'); await flushPromises()
   expect(w.get('.col-lg-8 .card-title').text()).toBe('Theirs')
   expect(w.get('.chat').text()).toContain('From them'); expect(w.get('.chat').text()).not.toContain('From us')
-  expect(w.find('textarea').exists()).toBe(false)
+  expect((w.get('textarea').element as HTMLTextAreaElement).value).toBe('')
 })
 it('warns above a room shared with a network trusted less than its own', async () => {
   const w = await open(radio([room('garden', 'local', 'local'), room('queue', studio, 'internal', { shared_with: library })], {}, {
@@ -229,7 +228,7 @@ it('warns above a room shared with a network trusted less than its own', async (
 })
 it('says when a network’s rooms are full here', async () => {
   const w = await open(radio([room('garden', 'local', 'local'), room('swap', makers, 'external')], {}, { network_list: { ok: true, networks: [network(makers, 'makers', 'external', { rooms_full: true })] } }), 'swap')
-  expect(w.get('.col-lg-8 .card').text()).toContain('The rooms of makers take all the space they may on this computer, so new messages don’t arrive.')
+  expect(w.get('.col-lg-8 .card').text()).toContain('The rooms of makers take all the space they may on this computer, so new messages don’t arrive and nothing can be written there.')
 })
 it('does not call a quoted person the one at this computer in a room others write in', async () => {
   const brought = { network: studio, network_name: 'studio', scope: 'internal', room: 'queue', title: 'Queue', left_out: 0, assistants_may_read: false,
@@ -247,7 +246,7 @@ const panelAnswers = (state = fixture('47-deliberation_state')) => ({
   deliberation_state: (request: Record<string, unknown> | undefined) => request?.room === 'council' ? request.networks ? { ...state, room_network: makers } : { ok: false, error: 'no such room' } : fixture('52-deliberation_state_plain_room'),
   deliberation_result: { ok: false, error: 'no round has finished yet' },
 })
-it('opens a network’s deliberation from its room, with its network and no way to interject', async () => {
+it('opens a network’s deliberation from its room, with its network', async () => {
   const state = fixture('47-deliberation_state'); state.deliberation.turns = [{ round: 1, seqs: [1] }]
   const w = await open(radio(panelRoom(), { council: [
     post(1, 'Oaks.\n```deliberation\nposition: propose\nitems: ["oak"]\n```', { participant: mara }),
@@ -261,8 +260,6 @@ it('opens a network’s deliberation from its room, with its network and no way 
   expect(cards[0]).toContain('from “Mara” b71e03d9b71e03d9')
   expect(cards[1]).toContain('lee · person'); expect(cards[1]).toContain('interjected'); expect(cards[1]).toContain('from “Lee”')
   expect(w.get('.text-center').text()).toBe('A moderator hid this message.')
-  expect(w.find('textarea').exists()).toBe(false)
-  expect(w.get('.card-footer').text()).toBe("This screen can't post in a network's room yet.")
 })
 it('lists a network’s deliberations with their network', async () => {
   const w = screen(radio(panelRoom(), {}, panelAnswers()), 'deliberations'); await flushPromises()

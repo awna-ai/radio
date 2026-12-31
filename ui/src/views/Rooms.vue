@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { IconMessagePlus, IconMessages } from '@tabler/icons-vue'
 import { radioTransport } from '../transport'
 import { useRadioWords } from '../words'
-import { local, noPostWords, type Network } from '../networks'
+import { local, noPostWords } from '../networks'
 import { useRooms } from './useRooms'
 import RoomList from './RoomList.vue'
 import Conversation from './Conversation.vue'
@@ -16,23 +16,36 @@ defineProps<{ onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ log: []; panel: [panel: PanelRef] }>()
 const words = useRadioWords()
 const creating = ref(false)
-const { drafts, listed, groups, networks, networksError, more, openRoom, messages, note, status, loading, error, conversationError, now, select, sent, opened } = useRooms(radioTransport.useBackend(), () => words.person)
+const { drafts, asks, own, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened } = useRooms(radioTransport.useBackend(), () => words.person)
 function selectRoom(key: string): void {
   const room = listed.value.find(room => room.key === key)
   if (room?.panel) emit('panel', { id: room.id, network: room.network })
   else void select(key)
 }
-function networkOf(id: string): Network | null { return networks.value.find(network => network.id === id) ?? null }
+/** Why the person can't write in the open room, or null when they can. */
+const noPost = computed(() => {
+  const at = openRoom.value?.network ?? local
+  return at === local ? null : noPostWords(networks.value.find(network => network.id === at) ?? null)
+})
+/** The key of the new room Radio asks the person about while its form is open. */
+const askedRoom = ref<string | null>(null)
+function closeForm(): void { creating.value = false; askedRoom.value = null }
 function created(room: string): void {
-  creating.value = false
+  closeForm()
   opened(room)
 }
+watch(listed, list => {
+  const room = list.find(room => room.key === askedRoom.value)
+  if (!room) return
+  closeForm()
+  selectRoom(room.key)
+})
 </script>
 
 <template>
   <div v-if="loading" class="card"><div class="card-header"><h3 class="card-title">Rooms</h3></div><div class="card-body text-secondary">Loading rooms…</div></div>
   <NotRunning v-else-if="error" :error="error" what="Rooms" description="Rooms are saved, but no one can post until Radio starts again." :on-start-radio="onStartRadio" @log="emit('log')" />
-  <NewRoom v-else-if="!listed.length && creating" :on-created="created" @cancel="creating = false" />
+  <NewRoom v-else-if="!listed.length && creating" v-model:asked="askedRoom" :networks="networks" :on-created="created" @cancel="closeForm" />
   <div v-else-if="!listed.length" class="card"><div class="card-body"><div v-if="networksError !== null" class="alert alert-danger" role="alert">Your networks' rooms can't be read now: {{ networksError }}</div><div class="empty">
     <div class="empty-icon"><IconMessages class="icon" /></div>
     <p class="empty-title">No rooms yet</p>
@@ -41,17 +54,17 @@ function created(room: string): void {
   </div></div></div>
   <div v-else class="row row-cards">
     <div class="col-12 col-lg-4">
-      <NewRoom v-if="creating" class="mb-3" :on-created="created" @cancel="creating = false" />
+      <NewRoom v-if="creating" v-model:asked="askedRoom" class="mb-3" :networks="networks" :on-created="created" @cancel="closeForm" />
       <div v-if="networksError !== null" class="alert alert-danger" role="alert">Your networks' rooms can't be read now: {{ networksError }}</div>
       <div v-if="more" class="alert alert-secondary" role="status">A network has more rooms than this list takes, so some are left out.</div>
       <RoomList :groups="groups" :networks="networks" :selected="openRoom?.key ?? null" :now="now" @select="selectRoom" @new="creating = true" />
     </div>
     <div class="col-12 col-lg-8">
       <OutsideAlert v-if="openRoom" :room="openRoom" :networks="networks" />
-      <Conversation v-if="openRoom" :room="openRoom" :networks="networks" :messages="messages" :note="note" :status="status" :now="now">
+      <Conversation v-if="openRoom" :room="openRoom" :networks="networks" :messages="messages" :outbox="outbox" :note="note" :status="status" :now="now">
         <div v-if="conversationError" class="alert alert-danger" role="alert">{{ conversationError }}</div>
-        <div v-if="openRoom.network !== local" class="card-footer text-secondary small">{{ noPostWords(networkOf(openRoom.network)) }}</div>
-        <Composer v-else :key="openRoom.id" :room="openRoom.id" :model-value="drafts.get(openRoom.id) ?? ''" @update:model-value="drafts.set(openRoom.id, $event)" @sent="(event) => sent(event.room, event.body)" />
+        <div v-if="noPost !== null" class="card-footer text-secondary small text-break">{{ noPost }}</div>
+        <Composer v-else :key="openRoom.key" :room="openRoom" :networks="networks" :own="own.get(openRoom.network)" :asked="asks.get(openRoom.key)" :model-value="drafts.get(openRoom.key) ?? ''" @update:model-value="drafts.set(openRoom.key, $event)" @sent="sent" />
       </Conversation>
     </div>
   </div>

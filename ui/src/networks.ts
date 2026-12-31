@@ -1,3 +1,4 @@
+import { readParticipant, type Participant } from './quotes'
 import { callRadio, RadioError, unreadableMessage, type RadioTransport } from './transport'
 
 /** A network this computer is in, or was. */
@@ -47,11 +48,31 @@ export function groupRooms<T extends { network: string; scope: string }>(rooms: 
   return [...groups.values()].sort((a, b) => rank(a.scope) - rank(b.scope) || place(a) - place(b) || (a.id < b.id ? -1 : 1))
 }
 
-/** What stands in a network's room where this computer's own rooms have the box to write in. */
-export function noPostWords(network: Network | null): string {
+/** Pages of a network's computers read to find this one, so a very large network can't keep the screen busy. */
+const ownPages = 10
+/** Who this computer is in an internal or external network, or null where that isn't found. */
+export async function readOwn(transport: RadioTransport, network: string): Promise<Participant | null> {
+  const op = 'network_participant_list'
+  const unreadable = () => new RadioError(op, 'unreadable', unreadableMessage)
+  let after: string | undefined
+  for (let page = 0; page < ownPages; page++) {
+    const { network_participants: list } = await callRadio(transport, 'network_participant_list', { network, limit: 1000, ...(after === undefined ? {} : { after }) })
+    if (!Array.isArray(list)) throw unreadable()
+    const own = list.find(entry => entry?.own === true)
+    if (own) return readParticipant(own.participant)
+    if (list.length < 1000) return null
+    after = list[list.length - 1]?.computer
+    if (typeof after !== 'string') throw unreadable()
+  }
+  return null
+}
+
+/** What stands in a network's room in place of the box to write in, or null where the person can write. */
+export function noPostWords(network: Network | null): string | null {
   if (network?.state === 'left') return `This computer left ${network.name}, so its rooms are read only here.`
   if (network?.state === 'removed') return `This computer was removed from ${network.name}, so its rooms are read only here.`
-  return "This screen can't post in a network's room yet."
+  if (network?.state === 'member') return null
+  return "Radio doesn't list this room's network, so the room is read only here."
 }
 
 /** How far to trust what a room holds: its own scope, or the linked network's when that is trusted less. One Radio has no mark of is trusted least. */

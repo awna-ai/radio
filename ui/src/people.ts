@@ -1,4 +1,4 @@
-import type { Member, Message } from './rooms'
+import type { Member, Message, OutboxEntry } from './rooms'
 
 export function isPerson(member: Member, person: string): boolean { return member.kind === 'human' && member.name === person }
 export function authorName(member: Member, person: string): string { return isPerson(member, person) ? 'You' : member.name }
@@ -24,4 +24,8 @@ export function describeMessage(message: Pick<Message, 'kind' | 'author' | 'body
   if (message.kind === 'status_clear') return `${who} cleared ${message.body}`
   if (message.kind === 'quote') return `${who} brought in ${message.quote?.result ? 'a result' : message.quote && message.quote.messages.length > 1 ? `${message.quote.messages.length} messages` : 'a quote'}`
   return `${who}: ${message.body}`
+}
+/** An entry of the outbox as an event of the room. A status edit's text there is its line, without its key. */
+export function describeWaiting(entry: OutboxEntry, person: string): string {
+  return describeMessage(entry.kind === 'status_set' && entry.key !== undefined ? { ...entry, body: `${entry.key}: ${entry.body}` } : entry, person)
 }

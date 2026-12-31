@@ -1,10 +1,12 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { groupRooms, local, shared, type Network } from '../networks'
-import { readListed, readMessages, readStatus, readPanel, roomKey, type Room, type Message, type StatusLine, type PanelState } from '../rooms'
+import { arrived, type Asked, type Sent } from '../posting'
+import { readListed, readMessages, readStatus, readPanel, roomKey, type Room, type Message, type OutboxEntry, type StatusLine, type PanelState } from '../rooms'
 import { RadioError, type RadioTransport } from '../transport'
 import { createSeen, localSeenStore } from '../seen'
 import { describeMessage } from '../people'
 import { readOn } from './conversation'
+import { useOwn } from './useOwn'
 
 /** Reads a poll makes for the rooms' details, so a network that opens room after room can't keep the screen busy. */
 export const tasksEach = 400
@@ -36,12 +38,17 @@ export function useRooms(transport: RadioTransport, person: () => string) {
   const more = ref(false)
   /** The poll that last read a room's details. */
   const asked = new Map<string, number>()
+  /** What the person has written for each room, by its key. */
   const drafts = ref(new Map<string, string>())
+  /** The post Radio asks the person about in each room, by its key. */
+  const asks = ref(new Map<string, Asked>())
+  const { own, learnOwn } = useOwn(transport)
   const details = ref(new Map<string, Detail>())
   const loading = ref(true)
   const error = ref<RadioError | null>(null)
   const selected = ref<string | null>(null)
   const messages = ref<Message[]>([])
+  const outbox = ref<OutboxEntry[]>([])
   const note = ref<string | null>(null)
   const status = ref<StatusLine[]>([])
   const conversationError = ref<string | null>(null)
@@ -85,6 +92,9 @@ export function useRooms(transport: RadioTransport, person: () => string) {
         readOn(transport, room, person(), loaded ? messages.value : null, current).then(read => {
           if (read === null) return
           messages.value = read.messages
+          outbox.value = read.outbox
+          const ask = asks.value.get(room.key)
+          if (ask && arrived(ask, read)) written(room.key, ask.body)
           note.value = read.note
           loaded = true
           // Radio leaves some numbers of a network's room out, so the last message's own can be below the room's.
@@ -99,15 +109,22 @@ export function useRooms(transport: RadioTransport, person: () => string) {
     })
     return conversationChain
   }
-  function sent(room: string, body: string): void {
+  function written(room: string, body: string): void {
+    asks.value.delete(room)
     if (drafts.value.get(room) === body) drafts.value.delete(room)
+  }
+  function sent({ room, body, at, outcome }: Sent): void {
+    if (outcome === 'asked') asks.value.set(room, { body, at })
+    else written(room, body)
     if (room === selected.value) void refresh()
   }
   function select(room: string): Promise<void> {
     if (room === selected.value) return Promise.resolve()
     generation++
     selected.value = room
+    if (openRoom.value) void learnOwn(openRoom.value, networks.value)
     messages.value = []
+    outbox.value = []
     note.value = null
     status.value = []
     loaded = false
@@ -188,6 +205,7 @@ export function useRooms(transport: RadioTransport, person: () => string) {
             generation++
             selected.value = null
             messages.value = []
+            outbox.value = []
             note.value = null
             status.value = []
           }
@@ -207,5 +225,5 @@ export function useRooms(transport: RadioTransport, person: () => string) {
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { drafts, listed, groups, networks, networksError, more, openRoom, messages, note, status, loading, error, conversationError, now, select, sent, opened }
+  return { drafts, asks, own, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened }
 }

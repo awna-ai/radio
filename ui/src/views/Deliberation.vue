@@ -10,14 +10,18 @@ import Turns from './Turns.vue'
 import Seats from './Seats.vue'
 import Result from './Result.vue'
 import Interject from './Interject.vue'
+import { computed } from 'vue'
 import { local, noPostWords } from '../networks'
+import Outbox from './Outbox.vue'
 import OutsideAlert from './OutsideAlert.vue'
 import Place from './Place.vue'
 import RoomNotes from './RoomNotes.vue'
 const props = defineProps<{ room: string; network: string; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ log: [] }>()
 const words = useRadioWords()
-const { panel, messages, result, title, created, loading, error, conversationError, now, groups, cycle, place, networks, note } = usePanel(radioTransport.useBackend(), props.room, () => words.person, props.network)
+const { panel, messages, outbox, own, result, title, created, loading, error, conversationError, now, groups, cycle, place, networks, note } = usePanel(radioTransport.useBackend(), props.room, () => words.person, props.network)
+/** Why the person can't write here, or null when they can. */
+const noPost = computed(() => props.network === local ? null : noPostWords(networks.value.find(item => item.id === props.network) ?? null))
 </script>
 
 <template>
@@ -43,9 +47,10 @@ const { panel, messages, result, title, created, loading, error, conversationErr
           <RoomNotes :note="note" :network="network" :networks="networks" />
           <p v-if="!messages.length" class="text-secondary">No turns yet.</p>
           <Turns v-else :groups="groups" :now="now" :room="place" :networks="networks" />
+          <div v-if="outbox.length" class="chat mt-3"><div class="chat-bubbles"><Outbox :entries="outbox" :now="now" /></div></div>
         </div>
-        <div v-if="network !== local" class="card-footer text-secondary small">{{ noPostWords(networks.find(item => item.id === network) ?? null) }}</div>
-        <Interject v-else-if="panelOpen(panel)" :room="room" :on-sent="cycle" />
+        <div v-if="noPost !== null" class="card-footer text-secondary small text-break">{{ noPost }}</div>
+        <Interject v-else-if="panelOpen(panel)" :room="room" :place="place" :networks="networks" :own="own.get(network)" :messages="messages" :outbox="outbox" :on-sent="cycle" />
       </div>
     </div>
     <div class="col-12 col-lg-4"><Seats :panel="panel" :now="now" /><Result :panel="panel" :result="result" /></div>

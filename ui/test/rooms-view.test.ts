@@ -571,8 +571,8 @@ it('opens a room from the empty state in place of the empty card', async () => {
   expect(room(w, 'Porch').classes()).toContain('active')
 })
 it.each([
-  [fixture('16-create_room_existing'), 'Radio refused it: the room already exists'],
-  [{ ok: false, error: 'a shared computer holds no rooms of its own' }, 'Radio refused it: a shared computer holds no rooms of its own'],
+  [fixture('16-create_room_existing'), 'A room of this id exists already, here or in one of your networks. Choose another id.'],
+  [{ ok: false, error: 'a shared computer holds no rooms of its own' }, 'This is a shared computer, which holds no rooms of its own.'],
   ['unreachable', "Radio isn't reachable, so the room wasn't opened."],
   [{ nope: 1 }, "Radio's answer couldn't be read; check the room list before trying again."],
 ])('keeps the new room fields after a failed create', async (answer, message) => {

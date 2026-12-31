@@ -17,5 +17,7 @@ export const screenOps = Object.keys(screenFields)
 export function refusal(op: string, request: Record<string, unknown> = {}): string | null {
   if (!Object.hasOwn(screenFields, op)) return op
   const extra = Object.keys(request).filter((field) => !screenFields[op].includes(field))
-  return extra.length ? `${op} with ${extra.join(', ')}` : null
+  if (extra.length) return `${op} with ${extra.join(', ')}`
+  const [networks, network] = ['networks', 'network'].map((field) => Object.hasOwn(request, field))
+  return op === 'post' && networks !== network ? `post with ${networks ? 'networks' : 'network'} alone` : null
 }

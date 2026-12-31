@@ -3,6 +3,8 @@ import { readParticipant, readQuote, type Participant, type Quote } from './quot
 import { callRadio, RadioError, unreadableMessage, type RadioTransport } from './transport'
 
 export interface Room { id: string; home: string; title: string; created: number; lastSeq: number; network: string; scope: string; /** The linked network it is shared with. */ sharedWith?: string }
+/** Which room, among the rooms of every network. */
+export interface RoomAt { id: string; network: string }
 export interface Member { kind: string; name: string }
 export interface Message { seq: number; kind: string; authorHost: string; author: Member; body: string; sentAt: number; quote?: Quote
   /** Whose computer wrote it, as the room's home says. Only in a room of an internal or external network. */
@@ -12,6 +14,8 @@ export interface Message { seq: number; kind: string; authorHost: string; author
   /** A sentence of Radio's to show with it. */
   note?: string }
 export interface StatusLine { key: string; line: string; setBy: Member; setAt: number; participant?: Participant }
+/** What a member of this computer wrote for a room another computer keeps, until that computer has it. */
+export interface OutboxEntry { id: string; kind: string; author: Member; /** A status edit's line, or its key when it clears one. */ body: string; /** The status key of a status edit. */ key?: string; sentAt: number; state: 'waiting' | 'delivered' | 'unreachable' }
 export interface PanelState { kind: string; round: number; seats: Member[]; posted: Member[]; outcome: string; expired: boolean; n?: number; timeBox?: string; timeBoxEnds?: number; turns: { round: number; seqs: number[] }[] }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -37,7 +41,7 @@ function participant(value: unknown, op: string): { participant?: Participant } 
 }
 
 /** One room's key among the rooms of every network, since an id can pass to another network's room. */
-export function roomKey(room: { id: string; network: string }): string { return room.network === local ? room.id : `${room.network}/${room.id}` }
+export function roomKey(room: RoomAt): string { return room.network === local ? room.id : `${room.network}/${room.id}` }
 
 /** An op on one room. For a network's room it opts in, and takes the answer only when it is that network's: another network's room can hold the id by now. */
 export async function callRoom(transport: RadioTransport, op: string, request: { room: string } & Record<string, unknown>, network: string): Promise<Record<string, unknown>> {
@@ -128,20 +132,32 @@ export interface RoomRead {
   note: string | null
   /** Where a network's room is by now, since the person can mark its network anew. */
   place?: Pick<Room, 'network' | 'scope' | 'sharedWith'>
+  /** Oldest first. Empty in a room this computer keeps. */
+  outbox: OutboxEntry[]
+}
+function readOutbox(value: unknown): OutboxEntry[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) return unreadable('read')
+  return value.map((entry): OutboxEntry => {
+    if (!object(entry) || typeof entry.post_id !== 'string' || (entry.kind !== undefined && typeof entry.kind !== 'string') || typeof entry.body !== 'string' || !finite(entry.sent_at)
+      || (entry.key !== undefined && typeof entry.key !== 'string') || typeof entry.unreachable !== 'boolean' || (entry.seq !== undefined && entry.seq !== null && !integer(entry.seq))) return unreadable('read')
+    return { id: entry.post_id, kind: entry.kind ?? 'post', author: member(entry.author, 'read'), body: entry.body, ...(entry.key === undefined ? {} : { key: entry.key }), sentAt: entry.sent_at,
+      state: entry.unreachable ? 'unreachable' : integer(entry.seq) ? 'delivered' : 'waiting' }
+  })
 }
 interface ReadOptions { since?: number; limit?: number; network?: string }
 
 /** Reads as the person, who alone gets a quote's parts. */
 export async function readRoom(transport: RadioTransport, room: string, person: string, { since, limit, network = local }: ReadOptions = {}): Promise<RoomRead> {
   const request = { room, ...(since === undefined ? {} : { since }), ...(limit === undefined ? {} : { limit }) }
-  const { messages, note, room_scope: scope, room_shared_with: sharedWith } = await callRoom(transport, 'read', { ...request, reader: { kind: 'human', name: person } }, network).catch((error: unknown) => {
+  const { messages, note, outbox, room_scope: scope, room_shared_with: sharedWith } = await callRoom(transport, 'read', { ...request, reader: { kind: 'human', name: person } }, network).catch((error: unknown) => {
     // An older Radio and a shared computer take no reader. Without one a quote is only its sentence, so the room still reads.
     if (error instanceof RadioError && error.kind === 'refused') return callRoom(transport, 'read', request, network)
     throw error
   })
   if (!Array.isArray(messages) || (note !== undefined && typeof note !== 'string')) return unreadable('read')
   const place = network === local ? {} : { place: { network, scope: typeof scope === 'string' ? scope : 'unknown', ...(typeof sharedWith === 'string' ? { sharedWith } : {}) } }
-  return { note: note ?? null, ...place, messages: messages.slice(-(limit ?? (since === undefined ? 50 : 500))).map((message): Message => {
+  return { note: note ?? null, ...place, outbox: readOutbox(outbox), messages: messages.slice(-(limit ?? (since === undefined ? 50 : 500))).map((message): Message => {
     if (!object(message) || !integer(message.seq) || typeof message.kind !== 'string' || typeof message.author_host !== 'string'
       || typeof message.body !== 'string' || !finite(message.sent_at)
       || (message.hidden !== undefined && typeof message.hidden !== 'boolean') || (message.note !== undefined && typeof message.note !== 'string')) return unreadable('read')
@@ -186,11 +202,14 @@ export async function readPanel(transport: RadioTransport, room: string, network
     ...(panel.n === undefined ? {} : { n: panel.n as number }), ...(panel.time_box === undefined ? {} : { timeBox: panel.time_box as string }) }
 }
 
-export async function postAsPerson(transport: RadioTransport, room: string, person: string, body: string): Promise<void> {
-  const answer = await callRadio(transport, 'post', { room, author: { kind: 'human', name: person }, body })
-  if (!integer(answer.seq)) unreadable('post')
+/** Posts as the person. For a network's room it names the network the person chose, so that no other network's room of the same id takes the post. */
+export async function postAsPerson(transport: RadioTransport, { id, network }: RoomAt, person: string, body: string): Promise<'posted' | 'asked'> {
+  const answer = await callRadio(transport, 'post', { room: id, author: { kind: 'human', name: person }, body, ...(network === local ? {} : { networks: true, network }) })
+  if (answer.confirming === true) return 'asked'
+  return integer(answer.seq) || (answer.queued === true && typeof answer.post_id === 'string') ? 'posted' : unreadable('post')
 }
 
-export async function createRoom(transport: RadioTransport, room: string, title: string): Promise<void> {
-  await callRadio(transport, 'create_room', { room, title })
+export async function createRoom(transport: RadioTransport, { id, network }: RoomAt, title: string): Promise<'opened' | 'asked'> {
+  const answer = await callRadio(transport, 'create_room', { room: id, title, ...(network === local ? {} : { network }) })
+  return answer.confirming === true ? 'asked' : 'opened'
 }

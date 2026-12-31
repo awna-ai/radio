@@ -2,16 +2,17 @@
 import { computed } from 'vue'
 import { IconEyeOff, IconInfoCircle } from '@tabler/icons-vue'
 import { local, type Network } from '../networks'
-import type { Room, Message, StatusLine, Member } from '../rooms'
+import type { Room, Message, OutboxEntry, StatusLine, Member } from '../rooms'
 import { isPerson, authorKind, authorName, authorInitial, authorLabel, authorTone, describeMessage } from '../people'
 import { formatWhen } from '../when'
 import { useRadioWords } from '../words'
 import QuoteBadges from './QuoteBadges.vue'
 import QuoteBody from './QuoteBody.vue'
+import Outbox from './Outbox.vue'
 import Place from './Place.vue'
 import RoomNotes from './RoomNotes.vue'
 import Writer from './Writer.vue'
-const props = defineProps<{ room: Room; networks: Network[]; messages: Message[]; note: string | null; status: StatusLine[]; now: number }>()
+const props = defineProps<{ room: Room; networks: Network[]; messages: Message[]; outbox: OutboxEntry[]; note: string | null; status: StatusLine[]; now: number }>()
 const words = useRadioWords()
 const authors = computed(() => {
   const distinct = new Map<string, Member>()
@@ -78,6 +79,7 @@ const authors = computed(() => {
           <div v-if="isPerson(message.author, words.person)" class="col-auto"><span class="avatar" :class="authorTone(message.author, words.person)">{{ authorInitial(message.author, words.person) }}</span></div>
         </div>
       </template>
+      <Outbox :entries="outbox" :now="now" />
       </div></div>
     </div>
     <slot />
