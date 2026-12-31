@@ -9,6 +9,7 @@ import { noNetwork, radioTransport, readAbout, readComputers, RadioError, type A
 import { provideRadioWords, type RadioWords } from './words'
 import type { BoundMember, LeakCheckPlace, OutsideConversation } from './held'
 import type { RoomAt } from './rooms'
+import { useJoin } from './views/useJoin'
 import type { PanelRef } from './views/usePanel'
 import { readNetworks, type Network } from './networks'
 import type { HeaderState, RadioTab } from './tabs'
@@ -54,15 +55,17 @@ async function readHeader(): Promise<void> {
   if (networksResult.status === 'fulfilled') networks.value = networksResult.value
 }
 onMounted(readHeader)
+const join = useJoin(transport, readHeader)
+function openJoin(): void { join.show(); tab.value = 'networks' }
 </script>
 
 <template>
   <div class="radio-screen">
-    <Header v-model:tab="tab" :state="state" :about="about" :computers="computers" :networks="networks" />
+    <Header v-model:tab="tab" :state="state" :about="about" :computers="computers" :networks="networks" @open-join="openJoin" />
     <section class="radio-view" :data-tab="tab">
       <Rooms v-if="tab === 'rooms'" :on-start-radio="props.onStartRadio" :on-leak-check="props.onLeakCheck" :members="props.members" :outside="props.outside" :on-ask-outside="props.onAskOutside" @log="tab = 'status'" @panel="openPanel" />
       <Panels v-else-if="tab === 'deliberations'" v-model:panel="panel" :on-start-radio="props.onStartRadio" @log="tab = 'status'" />
-      <Networks v-else-if="tab === 'networks'" :apps="appNames" :computers="computers" :on-start-radio="props.onStartRadio" @changed="readHeader" @log="tab = 'status'" />
+      <Networks v-else-if="tab === 'networks'" :apps="appNames" :computers="computers" :join="join" :on-start-radio="props.onStartRadio" @changed="readHeader" @log="tab = 'status'" />
       <Status v-else-if="tab === 'status'" :on-restart-radio="props.onRestartRadio" :on-open-log="props.onOpenLog" @restarted="readHeader" />
     </section>
   </div>

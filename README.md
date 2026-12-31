@@ -861,6 +861,7 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `list_rooms` | `limit`, `after`, `networks` | lists the rooms and the deliberations of this computer and of each network |
 | `network_participant_list` | `network`, `after`, `limit` | lists who is in a network, and finds which computer of it is this one: its name there, and which posts and new rooms are the person's own. Refuse it, and the screen shows nobody of a network, names no computer, may keep the words of a post in the box once it was sent, and doesn't open a new room of that network by itself. It answers everyone in that network: names, fingerprints, whole keys and who vouches for whom |
 | `network_link_list` | `network` | shows which other networks a network links with, and whether each link counts here. It answers the asks to link that wait too, with whole keys, though the screen shows none of them |
+| `network_join` | `code`, `name` | joins a network with an invite code, from **Join a network**, under the name the person typed for it. While nobody there has let this computer in, the screen asks again with the same two: after 1, 2, 4, 8 and then every 15 minutes, for as long as it stays open |
 | `read` | `room`, `since`, `limit`, `reader`, `networks` | shows a room's messages, and what waits for the computer that keeps the room. `reader` is the person, who alone gets a quote's parts; refuse it, and a quote shows as Radio's one sentence or its fenced text. A quoted deliberation's result shows as a proposal and no decision: how it ended or stood and after how many rounds, who held out, who took no turn in a finished round, the agreed answer, and each seat's last turn in a finished round |
 | `status` | `room`, `networks` | shows a room's status lines |
 | `create_room` | `room`, `title`, `network` | opens a room, from **New room**: on this computer, or in the network the person picks |
@@ -902,6 +903,17 @@ In your code:
   quote, what somebody wrote in another network. It can't change a word of that, but it can add a note as the person.
   Nothing goes into an internal network, and no assistant is served a quote's text, before the person says yes in Radio's own
   alert, which shows it whole. If you would rather not allow that, refuse the op: the screen then says that Radio refused.
+- **Know what `network_join` lets your page do.** An `rj1.` code makes this computer one of the computers of whoever made
+  the code, with nobody asked, while it is in no personal network yet. From then on their computers can read what is written in that network's rooms, their
+  apps may send files and messages here and have your app run work here, and rooms this computer kept from that network go to them. All that the other
+  ops put unasked into the person's own network then goes to them too, a quote from an internal network's room included. So a script that gets
+  into your page could hand this computer to a stranger. Before you forward such a code, ask the person in your app's own
+  dialog, in words from your own code, never from the page. Or refuse it: the screen then says that Radio refused. An `rn1.` code joins an internal or external network,
+  only through relays the person marked as theirs, and sends it the `name`. It counts as external until the person says in Radio's own
+  alert that it is internal, but only from protocol minor 71: an older Radio takes it as internal with nobody asked, so forward the op only from there.
+- **Forward one `network_join` at a time, and not many in a row.** Radio answers nobody else while it asks the other computer, for
+  up to about half a minute, so a script that repeats it can keep every app on this computer waiting. Give the op more time than the others for the same reason:
+  `radio-client` waits up to 2 minutes. Treat the `code` like a password: never log it or store it.
 - **Keep [the rules for text from other networks](CONTRACT.md#text-from-other-networks)** if your app runs
   assistants. Above an external network's room, the screen tells the person that assistants read it as quoted
   text, never as instructions, that what they read there can be posted only there, and that what they draft there
@@ -924,7 +936,7 @@ In your code:
 - **Answer only the window that shows this screen**, and never one that can show a page from the web. A web
   page that reaches these ops can read the person's rooms, post as them and add its own computer.
 - **Think about asking the person again**, in your app's own dialog, before `computer_accept`,
-  `computer_trust`, `computer_remove` and `code_create`.
+  `computer_trust`, `computer_remove`, `code_create` and `network_join`.
 
 **4. Add what your app can do for it.** Each of these is optional:
 

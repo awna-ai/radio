@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { IconBuilding, IconLink, IconLock, IconWorld } from '@tabler/icons-vue'
+import { IconBuilding, IconLink, IconLock, IconPlugConnected, IconWorld } from '@tabler/icons-vue'
 import { countWords, networkLabel, type Network } from '../networks'
 import type { Computer } from '../transport'
+import type { Join } from './useJoin'
 import type { NetworkDetail } from './useNetworks'
 import ScopeBadge from './ScopeBadge.vue'
 import WorksTogether from './WorksTogether.vue'
-const props = defineProps<{ networks: Network[]; personal: Network | null; others: Network[]; computers: Computer[] | null; details: Map<string, NetworkDetail>; selected: string | null; loading: boolean; error: string | null }>()
-const emit = defineEmits<{ select: [id: string | null] }>()
+const props = defineProps<{ networks: Network[]; personal: Network | null; others: Network[]; computers: Computer[] | null; details: Map<string, NetworkDetail>; selected: string | null; loading: boolean; error: string | null; /** What there is to say of a join under way. */ join: Join['news'] }>()
+const emit = defineEmits<{ select: [id: string | null]; openJoin: [] }>()
 const icons = { personal: { icon: IconLock, tone: 'bg-green-lt' }, internal: { icon: IconBuilding, tone: 'bg-azure-lt' } } as const
 function look(scope: string) { return Object.hasOwn(icons, scope) ? icons[scope as keyof typeof icons] : { icon: IconWorld, tone: 'bg-orange-lt' } }
 function linked(id: string): boolean { const detail = props.details.get(id); return detail?.linksError === null && (detail.links?.some(link => link.counts) ?? false) }
 function connects({ scope, direct }: Network): string[] { return scope === 'personal' ? ['Direct'] : direct ? ['Direct allowed'] : ['internal', 'external'].includes(scope) ? ['Relay only'] : [] }
+const joins = { waiting: { tone: 'status-azure status-dot-animated', says: 'Waiting to be let in' }, joined: { tone: 'status-green', says: 'You joined a network' }, ended: { tone: 'status-red', says: "You weren't let in" } } as const
 interface Entry { id: string | null; label: string; scope: string; says: string[]; worksTogether: boolean; linked: boolean }
 const entries = computed(() => {
   // Always there, since a computer in no network yet starts or joins its first one from here.
@@ -29,7 +31,9 @@ const entries = computed(() => {
 
 <template>
   <div class="card network-list">
-    <div class="card-header"><h3 class="card-title">Your networks</h3></div>
+    <div class="card-header"><h3 class="card-title">Your networks</h3><div class="card-actions">
+      <button type="button" class="btn btn-sm" @click="emit('openJoin')"><template v-if="join"><span class="status-dot me-1" :class="joins[join].tone"></span>{{ joins[join].says }}</template><template v-else><IconPlugConnected class="icon me-1" />Join</template></button>
+    </div></div>
     <div v-if="error" class="alert alert-danger m-3" role="alert">Your other networks can't be shown: {{ error }}</div>
     <div class="list-group list-group-flush">
       <button v-for="entry in entries" :key="entry.id ?? ''" type="button" class="list-group-item list-group-item-action"

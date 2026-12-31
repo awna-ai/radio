@@ -2,28 +2,32 @@
 import { computed } from 'vue'
 import { networkLabel } from '../networks'
 import { radioTransport, type Computer } from '../transport'
+import type { Join } from './useJoin'
 import { useNetworks } from './useNetworks'
 import Computers from './Computers.vue'
+import JoinNetwork from './JoinNetwork.vue'
 import NetworkLinks from './NetworkLinks.vue'
 import NetworkList from './NetworkList.vue'
 import NetworkPage from './NetworkPage.vue'
 import NotRunning from './NotRunning.vue'
 import WhatGoesWhere from './WhatGoesWhere.vue'
-const props = defineProps<{ apps: string[]; /** The person's other computers, or null in no network of theirs. */ computers: Computer[] | null; onStartRadio?: () => unknown }>()
+const props = defineProps<{ apps: string[]; /** The person's other computers, or null in no network of theirs. */ computers: Computer[] | null; join: Join; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ changed: []; log: [] }>()
 const { networks, personal, others, shown, sharedComputer, error, details, select } = useNetworks(radioTransport.useBackend(), () => emit('changed'))
 const all = computed(() => networks.value ?? [])
 const label = computed(() => shown.value ? networkLabel(shown.value.id, all.value) : '')
+function showJoined(id: string): void { props.join.close(); select(id) }
 const links = computed(() => personal.value ? details.value.get(personal.value.id) : undefined)
 </script>
 
 <template>
   <NotRunning v-if="networks === null && error?.kind === 'unreachable'" :error="error" what="Networks" description="Your networks are saved, but none can connect until Radio starts again." :on-start-radio="onStartRadio" @log="emit('log')" />
+  <JoinNetwork v-else-if="join.open" :join="join" :networks="networks" :error="error?.message ?? null" :shared-computer="sharedComputer" @show="showJoined" />
   <template v-else>
     <WhatGoesWhere />
     <div class="row row-cards">
       <div class="col-12 col-lg-4">
-        <NetworkList :networks="all" :personal="personal" :others="others" :computers="props.computers" :details="details" :selected="shown?.id ?? null" :loading="networks === null && error === null" :error="error?.message ?? null" @select="select" />
+        <NetworkList :networks="all" :personal="personal" :others="others" :computers="props.computers" :details="details" :selected="shown?.id ?? null" :loading="networks === null && error === null" :error="error?.message ?? null" :join="join.news" @select="select" @open-join="join.show()" />
       </div>
       <div class="col-12 col-lg-8">
         <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :shared-computer="sharedComputer" />

@@ -305,6 +305,25 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     expect(agreed!.text()).not.toContain('No turn')
   })
 
+  it('joins no network with a code Radio refuses, and says why', async () => {
+    const hex = (letter: string) => letter.repeat(64)
+    // A real key and a real secret's length, or Radio would refuse the code before it looks at the relay.
+    const key = (await app('id', {})).id as string
+    const code = `rn1.${hex('b')}.${key}.${'A'.repeat(43)}.${Buffer.from(JSON.stringify({ relays: ['https://relay.example/'] })).toString('base64url')}`
+    await named('button', 'Join a network').trigger('click')
+    await until(() => expect(wrapper.find('form').exists()).toBe(true))
+    const [typed, name] = wrapper.findAll('form input')
+    await typed!.setValue(code)
+    await name!.setValue('Jordan')
+    await wrapper.get('form').trigger('submit')
+    await until(() => expect(wrapper.text()).toContain("Not yet: a relay that isn't marked as yours"))
+    await typed!.setValue(code.replace('A'.repeat(43), 'A'.repeat(42)))
+    await wrapper.get('form').trigger('submit')
+    await until(() => expect(wrapper.get('form [role=alert]').text()).toContain("This isn't a whole invite code"))
+    const { networks } = await app('network_list', {})
+    expect(networks.map((network: { id: string }) => network.id)).not.toContain(hex('b'))
+  })
+
   it('shows Radio’s status and its own log', async () => {
     await open('Status and log')
     await until(() => {
