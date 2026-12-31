@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { IconMessagePlus, IconMessages } from '@tabler/icons-vue'
 import { radioTransport } from '../transport'
 import { useRadioWords } from '../words'
@@ -18,6 +18,7 @@ import HeldList from './HeldList.vue'
 import Review from './Review.vue'
 import Outside from './Outside.vue'
 import { useHeld } from './useHeld'
+import { useNewRoom } from './useNewRoom'
 import { useReview } from './useReview'
 import { heldKey, type BoundMember, type LeakCheckPlace, type OutsideConversation } from '../held'
 import { roomKey, type RoomAt } from '../rooms'
@@ -25,9 +26,9 @@ import type { PanelRef } from './usePanel'
 const props = defineProps<{ onStartRadio?: () => unknown; onLeakCheck?: (text: string, to: LeakCheckPlace) => unknown; members?: readonly BoundMember[]; outside?: readonly OutsideConversation[]; onAskOutside?: (room: RoomAt) => unknown }>()
 const emit = defineEmits<{ log: []; panel: [panel: PanelRef] }>()
 const words = useRadioWords()
-const creating = ref(false)
-const { drafts, asks, own, retryOwn, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened } = useRooms(radioTransport.useBackend(), () => words.person)
-const { held, heldError } = useHeld(radioTransport.useBackend(), now)
+const transport = radioTransport.useBackend()
+const { drafts, asks, postingIn, own, retryOwn, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened } = useRooms(transport, () => words.person)
+const { held, heldError } = useHeld(transport, now)
 const { reviewing, review, settled, edits, posters, steps, asked } = useReview(held)
 /** Opens a held write above the room it goes to, where the list has that room. */
 function openReview(id: string): void {
@@ -61,38 +62,41 @@ const noPost = computed(() => {
   const at = openRoom.value?.network ?? local
   return at === local ? null : noPostWords(networks.value.find(network => network.id === at) ?? null)
 })
-/** The messages the person ticks to bring into another room, by their numbers, or null while they don't choose. */
-const picks = ref<number[] | null>(null)
+/** The messages the person ticks to bring into another room, by their numbers, for each room they choose in: a number means another message in another room. */
+const ticked = ref(new Map<string, number[]>())
+/** Those of the open room, or null while they don't choose there. */
+const picks = computed({
+  get: () => ticked.value.get(openRoom.value?.key ?? '') ?? null,
+  set: seqs => {
+    if (!openRoom.value) return
+    if (seqs === null) ticked.value.delete(openRoom.value.key)
+    else ticked.value.set(openRoom.value.key, seqs)
+  },
+})
 /** What the dialog brings in. It is kept here, so it outlives a read that fails. */
 const bringing = ref<{ room: ListedRoom; seqs: number[]; one: boolean } | null>(null)
-watch(() => openRoom.value?.key, () => { picks.value = null })
-/** Those of the room it was opened on only: a number means another message in another room. */
+/** Those of the room it was opened on only. */
 const brought = computed(() => bringing.value !== null && openRoom.value?.key === bringing.value.room.key
   ? messages.value.filter(message => canPick(message) && bringing.value!.seqs.includes(message.seq)) : [])
 function bring(seqs: number[], one: boolean): void { if (openRoom.value) bringing.value = { room: openRoom.value, seqs, one } }
 function pickMore(): void {
-  picks.value = brought.value.length ? bringing.value!.seqs : null
+  if (brought.value.length) picks.value = bringing.value!.seqs
   bringing.value = null
 }
 function broughtIn(written: boolean): void {
+  const from = bringing.value?.room
   bringing.value = null
-  if (written) picks.value = null
+  if (written && from) ticked.value.delete(from.key)
 }
-/** The key of the new room Radio asks the person about while its form is open. */
-const askedRoom = ref<string | null>(null)
-function closeForm(): void { creating.value = false; askedRoom.value = null }
-function created(room: string): void {
-  closeForm()
-  opened(room)
-}
+const form = reactive(useNewRoom(transport, () => networks.value, opened))
 // Once a poll, which is when the list can have the room.
 watch(now, async () => {
-  const room = listed.value.find(room => room.key === askedRoom.value)
+  const room = listed.value.find(room => room.key === form.asked)
   if (!room) return
   await retryOwn(room, networks.value)
   // Somebody else may have opened one of this id meanwhile, or the person may have closed the form.
-  if (askedRoom.value !== room.key || !openedHere(room, own.value.get(room.network))) return
-  closeForm()
+  if (form.asked !== room.key || !openedHere(room, own.value.get(room.network))) return
+  form.close()
   selectRoom(room.key)
 })
 </script>
@@ -100,21 +104,21 @@ watch(now, async () => {
 <template>
   <div v-if="loading" class="card"><div class="card-header"><h3 class="card-title">Rooms</h3></div><div class="card-body text-secondary">Loading rooms…</div></div>
   <NotRunning v-else-if="error" :error="error" what="Rooms" description="Rooms are saved, but no one can post until Radio starts again." :on-start-radio="onStartRadio" @log="emit('log')" />
-  <NewRoom v-else-if="!listed.length && !held.length && creating" v-model:asked="askedRoom" :networks="networks" :on-created="created" @cancel="closeForm" />
+  <NewRoom v-else-if="!listed.length && !held.length && form.creating" :form="form" :networks="networks" />
   <div v-else-if="!listed.length && !held.length" class="card"><div class="card-body"><div v-if="heldError !== null" class="alert alert-danger" role="alert">What waits for your review can't be read now: {{ heldError }}</div><div v-if="networksError !== null" class="alert alert-danger" role="alert">Your networks' rooms can't be read now: {{ networksError }}</div><div class="empty">
     <div class="empty-icon"><IconMessages class="icon" /></div>
     <p class="empty-title">No rooms yet</p>
     <p class="empty-subtitle text-secondary">Rooms appear here when an assistant or an app opens one. You can also open one yourself.</p>
-    <div class="empty-action"><button type="button" class="btn btn-primary" @click="creating = true"><IconMessagePlus class="icon me-1" />New room</button></div>
+    <div class="empty-action"><button type="button" class="btn btn-primary" @click="form.start"><IconMessagePlus class="icon me-1" />New room</button></div>
   </div></div></div>
   <div v-else class="row row-cards">
     <div class="col-12 col-lg-4">
       <div v-if="heldError !== null" class="alert alert-danger" role="alert">What waits for your review can't be read now: {{ heldError }}</div>
       <HeldList v-if="held.length" :held="held" :rooms="listed" :networks="networks" :selected="reviewing" :now="now" @select="openReview" />
-      <NewRoom v-if="creating" v-model:asked="askedRoom" class="mb-3" :networks="networks" :on-created="created" @cancel="closeForm" />
+      <NewRoom v-if="form.creating" :form="form" class="mb-3" :networks="networks" />
       <div v-if="networksError !== null" class="alert alert-danger" role="alert">Your networks' rooms can't be read now: {{ networksError }}</div>
       <div v-if="more" class="alert alert-secondary" role="status">A network has more rooms than this list takes, so some are left out.</div>
-      <RoomList :groups="groups" :networks="networks" :selected="openRoom?.key ?? null" :now="now" @select="selectRoom" @new="creating = true" />
+      <RoomList :groups="groups" :networks="networks" :selected="openRoom?.key ?? null" :now="now" @select="selectRoom" @new="form.start" />
     </div>
     <div class="col-12 col-lg-8">
       <Review v-if="review" :key="review.id" :held="review" :rooms="listed" :networks="networks" :own="own.get(review.network)" :members="members ?? []" :now="now" :asked="steps.get(review.id)" :on-leak-check="onLeakCheck" :on-asked="asked"
@@ -127,7 +131,7 @@ watch(now, async () => {
       <Conversation v-else-if="openRoom" :room="openRoom" :networks="networks" :messages="messages" :outbox="outbox" :note="note" :status="status" :now="now" @bring="bring([$event], true)" @pick="picks = []">
         <div v-if="conversationError" class="alert alert-danger" role="alert">{{ conversationError }}</div>
         <div v-if="noPost !== null" class="card-footer text-secondary small text-break">{{ noPost }}</div>
-        <Composer v-else :key="openRoom.key" :room="openRoom" :networks="networks" :own="own.get(openRoom.network)" :asked="asks.get(openRoom.key)" :model-value="drafts.get(openRoom.key) ?? ''" @update:model-value="drafts.set(openRoom.key, $event)" @sent="sent" />
+        <Composer v-else :key="openRoom.key" :room="openRoom" :networks="networks" :own="own.get(openRoom.network)" :asked="asks.get(openRoom.key)" :posting="postingIn(openRoom.key)" :model-value="drafts.get(openRoom.key) ?? ''" @update:model-value="drafts.set(openRoom.key, $event)" @sent="sent" />
       </Conversation>
       <Outside v-if="openRoom && showOutside" :room="openRoom" :rooms="listed" :networks="networks" :held="held" :outside="outside ?? []" :on-ask-outside="askOutside" @review="openReview" @open="selectRoom" />
     </div>

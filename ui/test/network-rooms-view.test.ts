@@ -68,9 +68,9 @@ it('says a network was left, and that its rooms are read only', async () => {
   const rooms = [room('garden', 'local', 'local'), room('swap', makers, 'external'), room('queue', studio, 'internal')]
   const w = await open(radio(rooms, {}, { network_list: { ok: true, networks: [network(makers, 'makers', 'external', { state: 'left' }), network(studio, 'studio', 'internal', { state: 'removed' })] } }), 'swap')
   expect(w.findAll('.list-group-header')[2]!.text()).toContain('left')
-  expect(w.get('.card-footer').text()).toBe('This computer left makers, so its rooms are read only here.')
+  expect(w.get('.card-footer').text()).toBe('This computer left \u2068makers\u2069, so its rooms are read only here.')
   await w.findAll('.list-group-item').find(item => item.text().includes('queue'))!.trigger('click'); await flushPromises()
-  expect(w.get('.card-footer').text()).toBe('This computer was removed from studio, so its rooms are read only here.')
+  expect(w.get('.card-footer').text()).toBe('This computer was removed from \u2068studio\u2069, so its rooms are read only here.')
 })
 it('warns above an external room only', async () => {
   const fake = radio([room('garden', 'local', 'local'), room('queue', studio, 'internal'), room('swap', makers, 'external'), room('gone', id('e'), 'unknown')])

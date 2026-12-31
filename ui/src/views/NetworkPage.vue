@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { countWords, noPostWords, type Network } from '../networks'
+import { apart, countWords, noPostWords, type Network } from '../networks'
 import { inQuotes } from '../quotes'
 import type { NetworkDetail } from './useNetworks'
 import NetworkLinks from './NetworkLinks.vue'
@@ -14,7 +14,7 @@ const count = computed(() => props.detail?.people ? countWords(props.detail.peop
 /** Whether this screen knows what a network of this scope does. A later Radio may add one. */
 const heardOf = computed(() => ['internal', 'external'].includes(props.network.scope))
 const gone = computed(() => ['left', 'removed'].includes(props.network.state) ? noPostWords({ ...props.network, name: props.label })
-  : `This computer isn't a member of ${props.label} now.`)
+  : `This computer isn't a member of ${apart(props.label)} now.`)
 </script>
 
 <template>

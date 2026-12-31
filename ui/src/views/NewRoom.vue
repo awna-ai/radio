@@ -1,81 +1,53 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useId, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, useId, type UnwrapNestedRefs } from 'vue'
 import { apart, local, networkLabel, shared, type Network } from '../networks'
-import { refusalWords } from '../refusals'
-import { createRoom, roomKey } from '../rooms'
-import { isRoomId, roomIdFrom } from '../roomIds'
-import { radioTransport, RadioError } from '../transport'
+import { isRoomId } from '../roomIds'
 import AskedNote from './AskedNote.vue'
-const props = defineProps<{ networks: Network[]; onCreated: (room: string) => void }>()
-const emit = defineEmits<{ cancel: [] }>()
-/** The key of the room Radio asks the person about, or null. */
-const asked = defineModel<string | null>('asked', { default: null })
-const transport = radioTransport.useBackend()
+import type { useNewRoom } from './useNewRoom'
+const props = defineProps<{ /** What the person filled in and what came of it, which the view keeps. */ form: UnwrapNestedRefs<ReturnType<typeof useNewRoom>>; networks: Network[] }>()
 const titleId = useId()
 const roomId = useId()
 const whereId = useId()
 const titleInput = ref<HTMLInputElement | null>(null)
-const title = ref('')
-const room = ref('')
-const where = ref(local)
-const edited = ref(false)
-const sending = ref(false)
-const error = ref<string | null>(null)
-const open = computed(() => props.networks.filter(network => network.state === 'member'))
-const network = computed(() => open.value.find(item => item.id === where.value) ?? null)
-const disabled = computed(() => sending.value || !title.value.trim() || !isRoomId(room.value) || (where.value !== local && network.value === null))
-watch(title, () => { if (!edited.value) room.value = roomIdFrom(title.value) })
-watch([title, room, where], () => { error.value = null; asked.value = null })
-function editRoom(event: Event): void {
-  room.value = (event.target as HTMLInputElement).value
-  edited.value = room.value !== ''
-}
-onMounted(() => titleInput.value?.focus())
-async function submit(): Promise<void> {
-  if (disabled.value) return
-  sending.value = true
-  error.value = null
-  const at = { id: room.value, network: where.value }
-  let outcome: 'opened' | 'asked' | null = null
-  try { outcome = await createRoom(transport, at, title.value) } catch (reason) {
-    error.value = reason instanceof RadioError && reason.kind === 'unreachable'
-      ? "Radio isn't reachable, so the room wasn't opened."
-      : reason instanceof RadioError && reason.kind === 'unreadable'
-        ? "Radio's answer couldn't be read; check the room list before trying again."
-        : refusalWords((reason as Error).message, apart(networkLabel(at.network, props.networks)))
-  } finally { sending.value = false }
-  if (outcome === 'asked') asked.value = roomKey(at)
-  else if (outcome === 'opened') props.onCreated(roomKey(at))
-}
+onMounted(() => {
+  if (props.form.fresh) titleInput.value?.focus()
+  props.form.fresh = false
+})
+// The form changes places as the first room comes or the last one goes. That keeps the focus in the title; a form that comes back later doesn't.
+onBeforeUnmount(() => {
+  if (document.activeElement !== titleInput.value) return
+  props.form.fresh = true
+  void nextTick(() => { props.form.fresh = false })
+})
 </script>
 
 <template>
-  <form class="card" @submit.prevent="submit">
+  <form class="card" @submit.prevent="form.submit">
     <div class="card-header"><h3 class="card-title">New room</h3></div>
     <div class="card-body">
       <div class="mb-3">
         <label class="form-label" :for="titleId">Title</label>
-        <input :id="titleId" ref="titleInput" v-model="title" type="text" class="form-control" maxlength="120" :readonly="sending" />
+        <input :id="titleId" ref="titleInput" v-model="form.title" type="text" class="form-control" maxlength="120" :readonly="form.sending" />
       </div>
-      <div v-if="open.length" class="mb-3">
+      <div v-if="form.open.length" class="mb-3">
         <label class="form-label" :for="whereId">Where</label>
-        <select :id="whereId" v-model="where" class="form-select" :disabled="sending">
+        <select :id="whereId" v-model="form.where" class="form-select" :disabled="form.sending">
           <option :value="local">This computer: only you, here</option>
-          <option v-for="item in open" :key="item.id" :value="item.id">{{ apart(networkLabel(item.id, networks)) }} ({{ item.scope }})</option>
+          <option v-for="item in form.open" :key="item.id" :value="item.id">{{ apart(networkLabel(item.id, networks)) }} ({{ item.scope }})</option>
         </select>
-        <div v-if="network" class="form-hint">{{ shared(network.scope) ? "Radio asks you first, in its own alert. Only this computer is in the room until others are invited, which this screen can't do yet." : 'All of your computers in this network get the room.' }}</div>
+        <div v-if="form.network" class="form-hint">{{ shared(form.network.scope) ? "Radio asks you first, in its own alert. Only this computer is in the room until others are invited, which this screen can't do yet." : 'All of your computers in this network get the room.' }}</div>
       </div>
       <label class="form-label" :for="roomId">Room id</label>
-      <input :id="roomId" :value="room" type="text" class="form-control" maxlength="64" autocomplete="off" spellcheck="false" :readonly="sending" @input="editRoom" />
-      <div class="form-hint" :class="{ 'text-danger': room !== '' && !isRoomId(room) }">Made from the title. Letters, digits, dots, dashes and underscores, at most 64.</div>
+      <input :id="roomId" :value="form.id" type="text" class="form-control" maxlength="64" autocomplete="off" spellcheck="false" :readonly="form.sending" @input="form.editId" />
+      <div class="form-hint" :class="{ 'text-danger': form.id !== '' && !isRoomId(form.id) }">Made from the title. Letters, digits, dots, dashes and underscores, at most 64.</div>
     </div>
     <div class="card-footer">
       <div class="btn-list">
-        <button type="submit" class="btn btn-primary" :disabled="disabled">Open room</button>
-        <button type="button" class="btn" :disabled="sending" @click="emit('cancel')">{{ asked === null ? 'Cancel' : 'Close' }}</button>
+        <button type="submit" class="btn btn-primary" :disabled="form.disabled">Open room</button>
+        <button type="button" class="btn" :disabled="form.sending" @click="form.close">{{ form.asked === null ? 'Cancel' : 'Close' }}</button>
       </div>
-      <AskedNote v-if="asked !== null">The room opens here once you say yes there. If you said no, or it ran out, choose Open room again.</AskedNote>
-      <div v-if="error" class="invalid-feedback d-block text-break">{{ error }}</div>
+      <AskedNote v-if="form.asked !== null">The room opens here once you say yes there. If you said no, or it ran out, choose Open room again.</AskedNote>
+      <div v-if="form.error" class="invalid-feedback d-block text-break">{{ form.error }}</div>
     </div>
   </form>
 </template>

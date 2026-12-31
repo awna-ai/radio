@@ -34,7 +34,7 @@ export function networkLabel(id: string, networks: Network[]): string {
   return networks.some(item => item.name === network.name && item.id !== id) ? `${network.name} (${id.slice(0, 8)})` : network.name
 }
 
-/** A name somebody else chose, for a list whose entries hold no element to keep it apart from the words around it. */
+/** A name somebody else chose, for a sentence or a list entry that holds no element to keep it apart from the words around it. */
 export function apart(text: string): string { return `\u2068${text}\u2069` }
 
 const trust = [local, 'personal', 'internal', 'external']
@@ -133,8 +133,8 @@ export function openedHere(room: { home: string }, own: Participant | undefined)
 
 /** What stands in a network's room in place of the box to write in, or null where the person can write. */
 export function noPostWords(network: Network | null): string | null {
-  if (network?.state === 'left') return `This computer left ${network.name}, so its rooms are read only here.`
-  if (network?.state === 'removed') return `This computer was removed from ${network.name}, so its rooms are read only here.`
+  if (network?.state === 'left') return `This computer left ${apart(network.name)}, so its rooms are read only here.`
+  if (network?.state === 'removed') return `This computer was removed from ${apart(network.name)}, so its rooms are read only here.`
   if (network?.state === 'member') return null
   return "Radio doesn't list this room's network, so the room is read only here."
 }

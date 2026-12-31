@@ -5,18 +5,18 @@ import { usePost } from './usePost'
 import AskedNote from './AskedNote.vue'
 import PostAs from './PostAs.vue'
 import { shared, type Network } from '../networks'
-import type { Asked, Sent } from '../posting'
+import type { Asked, Posting, Sent } from '../posting'
 import type { Participant } from '../quotes'
 import type { Room } from '../rooms'
 import { radioTransport } from '../transport'
 import { useRadioWords } from '../words'
-const props = defineProps<{ room: Room; networks: Network[]; own?: Participant; asked?: Asked; modelValue: string; onSent: (event: Sent) => void }>()
+const props = defineProps<{ room: Room; networks: Network[]; own?: Participant; asked?: Asked; posting: Posting; modelValue: string; onSent: (event: Sent) => void }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 const transport = radioTransport.useBackend()
 const words = useRadioWords()
 const id = useId()
 const text = computed({ get: () => props.modelValue, set: value => emit('update:modelValue', value) })
-const { sending, error, tooLong, disabled, send, keydown } = usePost(transport, () => props.room, () => props.networks, () => words.person, text, event => props.onSent(event))
+const { sending, error, tooLong, disabled, send, keydown } = usePost(transport, () => props.room, () => props.networks, () => words.person, text, event => props.onSent(event), props.posting)
 </script>
 
 <template>

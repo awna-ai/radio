@@ -267,6 +267,8 @@ fn a_member_reaches_no_room_of_another_network_and_learns_of_none() {
     // A room there is gives nothing away that one there is not would not.
     let founder = fixture.founder_key.public().to_string();
     let nowhere = asks(&fixture, &about("nowhere", &founder));
+    // What is undone is refused in each room here for a second reason: none is held as a linked network's.
+    // The test with a third network tries it where only the network is wrong.
     let mut expected = vec![refused(wire::NO_ROOM); 6];
     // Taken with nothing done: where the room is held, that is what it says too.
     expected[4] = Some(Answer::Ok);

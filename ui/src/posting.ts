@@ -5,6 +5,8 @@ import type { RoomRead } from './rooms'
 export interface Asked { body: string; /** When it was sent, in whole seconds, as Radio's times on this computer may be. */ at: number; /** The person said yes and Radio gave it up since, so Radio no longer asks. It may still arrive. */ gaveUp?: boolean }
 /** What came of sending a post. `asked`: nothing is written until the person confirms it. */
 export interface Sent { room: string; body: string; at: number; outcome: 'posted' | 'asked' }
+/** The posts into one room that Radio hasn't answered, and why it refused those it did since the last Send. The view keeps it, since the box goes away while a read fails or another room is open. */
+export interface Posting { onWay: string[]; refused: { body: string; words: string }[] }
 
 /** What tells the person's own post in a room's network. `personal`: every computer in it is the person's. `own`: this one, where Radio says. */
 export interface Here { network: string; personal: boolean; own?: Participant }

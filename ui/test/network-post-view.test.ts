@@ -301,7 +301,7 @@ it('takes an answer that says neither posted, waiting nor asking for no answer',
 it('offers no box in a network Radio doesn’t list, was left or removed this computer', async () => {
   for (const [list, said] of [
     [[], "Radio doesn't list this room's network, so the room is read only here."],
-    [[network(makers, 'makers', 'external', { state: 'left' })], 'This computer left makers, so its rooms are read only here.'],
+    [[network(makers, 'makers', 'external', { state: 'left' })], 'This computer left \u2068makers\u2069, so its rooms are read only here.'],
     [[network(makers, 'makers', 'external', { state: 'other' })], "Radio doesn't list this room's network, so the room is read only here."],
   ] as const) {
     const w = await open(radio({}, { network_list: { ok: true, networks: [...list] } }).fake, 'swap')
@@ -344,6 +344,134 @@ it('drops the outbox of the room before when another is opened, though that one 
   expect(w.text()).toContain('Waits')
   await pick(w, 'garden')
   expect(w.text()).not.toContain('Waits')
+})
+
+/** A post into `at` on its way until `finish`. While `lost`, the list of rooms can't be read. */
+async function posting(at: string, body: string) {
+  let lost = false
+  const answers: ((answer: Record<string, unknown>) => void)[] = []
+  const { fake, has } = radio({}, { post: () => new Promise(resolve => { answers.push(resolve) }) })
+  const list = fake.call
+  fake.call = (op, request) => op === 'list_rooms' && lost ? Promise.resolve({ ok: false, error: 'busy' }) : list.call(fake, op, request)
+  const w = await open(fake, at)
+  await write(w, body)
+  const send = () => w.findAll('button').find(button => button.text() === 'Send')!
+  return { w, fake, has, send, finish: async (answer: Record<string, unknown>) => { answers.shift()!(answer); await flushPromises() },
+    /** Answers the post of that place in the order they were sent. */
+    answer: async (at: number, answer: Record<string, unknown>) => { answers[at]!(answer); await flushPromises() },
+    lose: async () => { lost = true; await tick() }, back: async () => { lost = false; await tick() } }
+}
+type Posting = Awaited<ReturnType<typeof posting>>
+/** The two ways the box goes away and comes back while a post is on its way. */
+const away: [string, (at: Posting) => Promise<void>, (at: Posting) => Promise<void>][] = [
+  ['a failed read', async ({ w, lose }) => { await lose(); expect(w.find('textarea').exists()).toBe(false) }, ({ back }) => back()],
+  ['another room', ({ w }) => pick(w, 'garden'), ({ w }) => pick(w, 'swap')],
+]
+it.each(away)('sends a post once, though the box goes and comes back while it is on its way, over %s', async (_, leave, come) => {
+  const at = await posting('swap', 'Greens?')
+  const { w, fake, send, finish } = at
+  await leave(at); await come(at)
+  expect(typed(w)).toBe('Greens?')
+  expect(send().attributes('disabled')).toBeDefined()
+  await w.get('textarea').trigger('keydown', { key: 'Enter', ctrlKey: true }); await flushPromises()
+  expect(sentTo(fake, 'post')).toHaveLength(1)
+  await w.get('textarea').setValue('Greens, anyone?')
+  expect(send().attributes('disabled')).toBeUndefined()
+  await w.get('textarea').setValue('Greens?')
+  await finish({ ok: true, confirming: true })
+  expect(typed(w)).toBe('Greens?')
+  expect(w.get('.card-footer [role=status]').text()).toContain('Radio asks you about this')
+  expect(send().attributes('disabled')).toBeUndefined()
+})
+it.each(away)('says why a post was refused while the box was away, over %s', async (_, leave, come) => {
+  const at = await posting('swap', 'Greens?')
+  const { w, send, finish } = at
+  await leave(at)
+  await finish({ ok: false, error: 'a moderator muted this computer in that room' })
+  expect(w.find('.invalid-feedback').exists()).toBe(false)
+  await come(at)
+  expect(typed(w)).toBe('Greens?')
+  expect(w.get('.invalid-feedback').text()).toBe("A moderator muted this computer in this room, so you can't post here now.")
+  expect(send().attributes('disabled')).toBeUndefined()
+  await w.get('textarea').setValue('Greens, anyone?')
+  expect(w.find('.invalid-feedback').exists()).toBe(false)
+})
+it('says that a refusal is about what was sent before, once the person writes something else', async () => {
+  const { w, finish } = await posting('swap', 'Greens?')
+  await pick(w, 'garden'); await pick(w, 'swap')
+  await w.get('textarea').setValue('Seeds')
+  await finish({ ok: false, error: 'the room is unreachable' })
+  const said = 'About what you sent before: Too much waits already for the computer that keeps this room. Try again once it is back.'
+  expect(w.get('.invalid-feedback').text()).toBe(said)
+  await w.get('textarea').setValue('Seeds?')
+  expect(w.get('.invalid-feedback').text()).toBe(said)
+  await write(w, 'Seeds?')
+  expect(w.find('.invalid-feedback').exists()).toBe(false)
+  await finish({ ok: true, confirming: true })
+  expect(typed(w)).toBe('Seeds?')
+  expect(w.find('.invalid-feedback').exists()).toBe(false)
+})
+/** Two posts on their way in one room, `first` and then `second`, which is in the box. */
+async function two(first: string, second: string) {
+  const at = await posting('swap', first)
+  await pick(at.w, 'garden'); await pick(at.w, 'swap')
+  await write(at.w, second)
+  expect(sentTo(at.fake, 'post').map(request => request!.body)).toEqual([first, second])
+  return at
+}
+it('says why the text in the box was refused, though what was sent before is refused after it', async () => {
+  const { w, answer } = await two('Greens?', 'Seeds?')
+  await answer(1, { ok: false, error: 'that network was left' })
+  await answer(0, { ok: false, error: 'the room is unreachable' })
+  expect(w.get('.invalid-feedback').text()).toBe('This computer left \u2068makers\u2069, so nothing can be written there.')
+  await w.get('textarea').setValue('Seeds')
+  expect(w.get('.invalid-feedback').text()).toContain('About what you sent before: Too much waits already')
+})
+it.each([[{ ok: true, seq: 1 }], [{ ok: true, confirming: true }]])('still says Radio asks about the text in the box, though what was sent before is answered after it with %j', async first => {
+  const { w, has, answer } = await two('Greens?', 'Seeds?')
+  await answer(1, { ok: true, confirming: true })
+  await answer(0, first)
+  expect(typed(w)).toBe('Seeds?')
+  expect(w.get('.card-footer [role=status]').text()).toContain('Radio asks you about this')
+  has.messages.swap = [post(1, 'Seeds?', { participant: { fingerprint: '2'.repeat(16) } })]; await tick()
+  expect(typed(w)).toBe('')
+})
+it('says Radio asks about what the person wrote next, once it does', async () => {
+  const { fake, has } = radio()
+  const w = await open(fake, 'swap')
+  await write(w, 'Greens?')
+  await write(w, 'Seeds?')
+  expect(w.get('.card-footer [role=status]').text()).toContain('Radio asks you about this')
+  has.outbox.swap = [waiting('Seeds?')]; await tick()
+  expect(typed(w)).toBe('')
+})
+it('says Radio asks about an earlier text the person writes again, though the box was empty when it answered', async () => {
+  const { w, has, answer } = await two('Greens?', 'Seeds?')
+  await answer(1, { ok: true, confirming: true })
+  has.outbox.swap = [waiting('Seeds?')]; await tick()
+  expect(typed(w)).toBe('')
+  await answer(0, { ok: true, confirming: true })
+  await w.get('textarea').setValue('Greens?')
+  expect(w.get('.card-footer [role=status]').text()).toContain('Radio asks you about this')
+})
+it('goes by the last time Radio was asked about one text', async () => {
+  const { w, has, answer } = await posting('swap', 'Greens?')
+  await answer(0, { ok: true, confirming: true })
+  vi.setSystemTime((now + 100) * 1000)
+  await write(w, 'Greens?')
+  await answer(1, { ok: true, confirming: true })
+  has.messages.swap = [post(1, 'Greens?', { sent_at: now + 50, participant: { fingerprint: '2'.repeat(16) } })]; await tick()
+  expect(typed(w)).toBe('Greens?')
+})
+it('keeps a room’s refusal and what is on its way out of another room', async () => {
+  const { w, fake, send, finish } = await posting('swap', 'Greens?')
+  await pick(w, 'queue')
+  await w.get('textarea').setValue('Greens?')
+  expect(send().attributes('disabled')).toBeUndefined()
+  await finish({ ok: false, error: 'that network was left' })
+  expect(w.find('.invalid-feedback').exists()).toBe(false)
+  await write(w, 'Greens?')
+  expect(sentTo(fake, 'post')).toEqual([expect.objectContaining({ room: 'swap', network: makers }), expect.objectContaining({ room: 'queue', network: studio })])
 })
 
 /** What this computer goes by in a network, from its key there. */
@@ -454,6 +582,100 @@ it('gives a refused room in plain words', async () => {
   expect(form(w).get('.invalid-feedback').text()).toBe('A room of this id exists already, here or in one of your networks. Choose another id.')
 })
 
+/** A new room on its way until `finish`, asked for just before the list of rooms can't be read, until `back`. */
+async function creating() {
+  let lost = false
+  const answers: ((answer: Record<string, unknown>) => void)[] = []
+  const { fake, has } = radio({}, { create_room: () => new Promise(resolve => { answers.push(resolve) }) })
+  const list = fake.call
+  fake.call = (op, request) => op === 'list_rooms' && lost ? Promise.resolve({ ok: false, error: 'busy' }) : list.call(fake, op, request)
+  const w = screen(fake); await flushPromises()
+  await newRoom(w, 'Tools', studio)
+  lost = true; await tick()
+  expect(w.find('form').exists()).toBe(false)
+  return { w, fake, has, finish: async (answer: Record<string, unknown>) => { answers.shift()!(answer); await flushPromises() }, back: async () => { lost = false; await tick() } }
+}
+const filled = (w: Screen) => [...form(w).findAll('input').map(input => input.element.value), form(w).get('select').element.value]
+const openRoom = (w: Screen) => form(w).findAll('button').find(button => button.text() === 'Open room')!
+it('says Radio asks about a room it answered while the list couldn’t be read, and opens it after the yes', async () => {
+  const { w, has, finish, back } = await creating()
+  await finish({ ok: true, confirming: true }); await back()
+  expect(filled(w)).toEqual(['Tools', 'tools', studio])
+  expect(form(w).get('[role=status]').text()).toContain('Radio asks you about this')
+  has.rooms.push(room('tools', studio, 'internal', { title: 'Ours', home: ownHome })); await tick()
+  expect(w.find('form').exists()).toBe(false)
+  expect(w.get('.col-lg-8 .card-title').text()).toBe('Ours')
+})
+it('says why a room was refused while the list couldn’t be read', async () => {
+  const { w, finish, back } = await creating()
+  await finish({ ok: false, error: 'the room already exists' }); await back()
+  expect(filled(w)).toEqual(['Tools', 'tools', studio])
+  expect(form(w).get('.invalid-feedback').text()).toBe('A room of this id exists already, here or in one of your networks. Choose another id.')
+})
+it('takes the focus when the person opens the form, and not when it comes back after a failed read', async () => {
+  let lost = false
+  const { fake } = radio()
+  const list = fake.call
+  fake.call = (op, request) => op === 'list_rooms' && lost ? Promise.resolve({ ok: false, error: 'busy' }) : list.call(fake, op, request)
+  const w = mount(RadioScreen, { attachTo: document.body, props: { words }, global: { provide: { [radioTransport.key as symbol]: fake } } })
+  mounted.push(w); await flushPromises()
+  const start = () => w.findAll('button').find(button => button.text() === 'New room')!.trigger('click')
+  await start()
+  const title = () => form(w).get('input').element
+  expect(document.activeElement).toBe(title())
+  await form(w).get('input').setValue('Tools')
+  await start()
+  // Even where the title had it: the person may have gone elsewhere in the app meanwhile.
+  lost = true; await tick(); lost = false; await tick()
+  expect(title().value).toBe('Tools')
+  expect(document.activeElement).not.toBe(title())
+})
+it('keeps the focus in the title as the first room comes and the last one goes', async () => {
+  const { fake, has } = radio({ rooms: [] })
+  const w = mount(RadioScreen, { attachTo: document.body, props: { words }, global: { provide: { [radioTransport.key as symbol]: fake } } })
+  mounted.push(w); await flushPromises()
+  await w.findAll('button').find(button => button.text() === 'New room')!.trigger('click')
+  await form(w).get('input').setValue('Too')
+  for (const now of [rooms(), []]) {
+    const before = form(w).element
+    has.rooms = now; await tick()
+    expect(form(w).element).not.toBe(before)
+    expect(form(w).get('input').element.value).toBe('Too')
+    expect(document.activeElement).toBe(form(w).get('input').element)
+  }
+  form(w).get('input').element.blur()
+  has.rooms = rooms(); await tick()
+  expect(document.activeElement).toBe(document.body)
+})
+it('asks for a room once, though the form goes and comes back while it is on its way', async () => {
+  const { w, fake, finish, back } = await creating()
+  await back()
+  expect(filled(w)).toEqual(['Tools', 'tools', studio])
+  expect(openRoom(w).attributes('disabled')).toBeDefined()
+  await form(w).trigger('submit'); await flushPromises()
+  expect(sentTo(fake, 'create_room')).toHaveLength(1)
+  await finish({ ok: true, confirming: true })
+  expect(form(w).get('[role=status]').text()).toContain('Radio asks you about this')
+  expect(openRoom(w).attributes('disabled')).toBeUndefined()
+})
+it('puts no late answer about a room that opened meanwhile into the next form', async () => {
+  let second!: (answer: Record<string, unknown>) => void
+  let count = 0
+  const { fake, has } = radio({}, { create_room: () => ++count === 1 ? { ok: true, confirming: true } : new Promise(resolve => { second = resolve }) })
+  const w = screen(fake); await flushPromises()
+  await newRoom(w, 'Tools', studio)
+  await form(w).trigger('submit'); await flushPromises()
+  has.rooms.push(room('tools', studio, 'internal', { title: 'Ours', home: ownHome })); await tick()
+  expect(w.find('form').exists()).toBe(false)
+  await w.findAll('button').find(button => button.text() === 'New room')!.trigger('click')
+  expect(filled(w)).toEqual(['', '', 'local'])
+  await form(w).get('input').setValue('Shed')
+  expect(openRoom(w).attributes('disabled')).toBeUndefined()
+  second({ ok: false, error: 'the room already exists' }); await flushPromises()
+  expect(form(w).find('.invalid-feedback').exists()).toBe(false)
+  expect(filled(w)).toEqual(['Shed', 'shed', 'local'])
+})
+
 const council = { rooms: [room('garden', 'local', 'local'), room('council', makers, 'external')] }
 const panel = { deliberation_state: (request: Record<string, unknown> | undefined) => request?.room === 'council' ? { ...fixture('47-deliberation_state'), room_network: makers } : fixture('52-deliberation_state_plain_room'),
   deliberation_result: { ok: false, error: 'no round has finished yet' } }
@@ -548,5 +770,5 @@ it('keeps what the person wrote since, when an asked interjection arrives, and f
 it('offers no way to interject in a network that was left', async () => {
   const w = await open(radio(council, { ...panel, network_list: { ok: true, networks: [network(makers, 'makers', 'external', { state: 'left' })] } }).fake, 'council')
   expect(w.find('textarea').exists()).toBe(false)
-  expect(w.get('.col-lg-8 .card-footer').text()).toBe('This computer left makers, so its rooms are read only here.')
+  expect(w.get('.col-lg-8 .card-footer').text()).toBe('This computer left \u2068makers\u2069, so its rooms are read only here.')
 })

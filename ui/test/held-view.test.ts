@@ -287,6 +287,11 @@ it('reads a refusal as a plain sentence, and keeps the text', async () => {
   answer = { ok: false, error: "this computer cannot show Radio's confirmation" }
   await press(w, 'Decline')
   expect(review(w).text()).toContain("Radio can't ask you on this computer, so this can be neither sent nor declined from here.")
+  for (const step of ['Approve and post', 'Decline']) {
+    answer = { ok: false, error: 'this computer was removed from that network' }
+    await press(w, step)
+    expect(review(w).text()).toContain('This computer was removed from \u2068makers\u2069, so nothing can be written there.')
+  }
   answer = 'unreachable'
   await press(w, 'Approve and post')
   expect(review(w).text()).toContain("Radio isn't reachable, so nothing was asked or sent.")

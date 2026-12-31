@@ -1,6 +1,6 @@
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { groupRooms, local, shared, type Network } from '../networks'
-import { cameOf, type Asked, type Sent } from '../posting'
+import { cameOf, type Asked, type Posting, type Sent } from '../posting'
 import { readListed, readMessages, readStatus, readPanel, roomKey, type Room, type Message, type OutboxEntry, type StatusLine, type PanelState } from '../rooms'
 import { RadioError, type RadioTransport } from '../transport'
 import { createSeen, localSeenStore } from '../seen'
@@ -42,6 +42,13 @@ export function useRooms(transport: RadioTransport, person: () => string) {
   const drafts = ref(new Map<string, string>())
   /** The post Radio asks the person about in each room, by its key. */
   const asks = ref(new Map<string, Asked>())
+  const postings = new Map<string, Posting>()
+  /** What is on its way into a room, by its key. */
+  function postingIn(room: string): Posting {
+    const posting = postings.get(room) ?? reactive<Posting>({ onWay: [], refused: [] })
+    postings.set(room, posting)
+    return posting
+  }
   const { own, learnOwn, retryOwn, here } = useOwn(transport)
   const details = ref(new Map<string, Detail>())
   const loading = ref(true)
@@ -113,12 +120,14 @@ export function useRooms(transport: RadioTransport, person: () => string) {
     return conversationChain
   }
   function written(room: string, body: string): void {
-    asks.value.delete(room)
+    if (asks.value.get(room)?.body === body) asks.value.delete(room)
     if (drafts.value.get(room) === body) drafts.value.delete(room)
   }
   function sent({ room, body, at, outcome }: Sent): void {
-    if (outcome === 'asked') asks.value.set(room, { body, at })
-    else written(room, body)
+    const standing = asks.value.get(room)?.body
+    if (outcome === 'posted') written(room, body)
+    // What Radio asks about the text in the box stands, though an earlier post is answered after it.
+    else if (standing === undefined || standing === body || standing !== drafts.value.get(room)) asks.value.set(room, { body, at })
     if (room === selected.value) void refresh()
   }
   function select(room: string): Promise<void> {
@@ -228,5 +237,5 @@ export function useRooms(transport: RadioTransport, person: () => string) {
   }
   onMounted(cycle)
   onUnmounted(() => { stopped = true; generation++; clearTimeout(timer) })
-  return { drafts, asks, own, retryOwn, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened }
+  return { drafts, asks, postingIn, own, retryOwn, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened }
 }

@@ -214,9 +214,9 @@ it('shows the personal network’s links under the person’s computers', async 
 })
 
 it.each([
-  ['left', 'This computer left library, so its rooms are read only here.'],
-  ['removed', 'This computer was removed from library, so its rooms are read only here.'],
-  ['adrift', "This computer isn't a member of library now."],
+  ['left', 'This computer left \u2068library\u2069, so its rooms are read only here.'],
+  ['removed', 'This computer was removed from \u2068library\u2069, so its rooms are read only here.'],
+  ['adrift', "This computer isn't a member of \u2068library\u2069 now."],
 ])('says of a network that is %s only that, and asks nothing about it', async (state, said) => {
   const fake = radio({}, [network(home, 'home', 'personal'), network(library, 'library', 'internal', { state })])
   const w = await screen(fake)

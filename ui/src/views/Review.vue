@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { IconArrowNarrowRight, IconCheck, IconShieldSearch, IconShieldX } from '@tabler/icons-vue'
 import { askApprove, askDecline, heldKind, heldTitle, opensRoom, originLabel, tooLong, type BoundMember, type HeldWrite, type LeakCheck, type LeakCheckPlace } from '../held'
-import { local, networkLabel, type Network } from '../networks'
+import { apart, local, networkLabel, type Network } from '../networks'
 import { authorLabel } from '../people'
 import type { Participant } from '../quotes'
 import { refusalWords } from '../refusals'
@@ -86,7 +86,7 @@ async function ask(step: AskedStep, send: () => Promise<void>): Promise<void> {
         ? "Radio's answer couldn't be read; see whether this still waits before trying again."
         : (reason as Error).message === "this computer cannot show Radio's confirmation"
           ? "Radio can't ask you on this computer, so this can be neither sent nor declined from here."
-          : refusalWords((reason as Error).message, to.value)
+          : refusalWords((reason as Error).message, apart(to.value))
   }
 }
 async function approve(): Promise<void> {
