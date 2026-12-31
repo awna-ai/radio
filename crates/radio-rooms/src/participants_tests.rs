@@ -970,6 +970,62 @@ fn a_participant_let_back_in_keeps_only_the_last_thirty_days() {
 }
 
 #[test]
+fn a_room_quiet_for_a_month_comes_empty_to_whoever_is_invited_and_once() {
+    /// Sends what is owed when the home's clock says `at` and the member's a minute more.
+    fn send(store: &mut RoomStore, cache: &mut RoomStore, at: f64) -> Vec<usize> {
+        let mut sent = Vec::new();
+        while let Some(push) = store
+            .participant_batch(&key('b'), &network(), "maple", at, 32, "")
+            .unwrap()
+        {
+            sent.push(push.batch.messages.len());
+            assert!(sent.len() < 9, "the pushes must end");
+            let (own, home) = (key('b'), home_key());
+            let held = cache
+                .cache_participant_push(
+                    &network(),
+                    &own,
+                    "maple",
+                    &home,
+                    &push,
+                    names,
+                    RATE,
+                    at + 60.0,
+                )
+                .unwrap();
+            store.participant_pushed(&own, "garden", held).unwrap();
+        }
+        sent
+    }
+    // Quiet for longer than a copy keeps; or not quite, by the home's clock, and longer by the member's.
+    for (quiet, first) in [(40.0 * DAY, 0), (30.0 * DAY - 30.0, 1)] {
+        let homes = Store::new(&format!("participants-quiet-home-{first}"));
+        let caches = Store::new(&format!("participants-quiet-cache-{first}"));
+        let mut store = home(&homes);
+        let mut cache = caches.open();
+        say(&mut store, "long ago", NOW);
+        let invited = NOW + quiet;
+        assert_eq!(send(&mut store, &mut cache, invited), [first]);
+        for days in [0.0, 1.0, 29.0] {
+            let at = invited + days * DAY;
+            assert_eq!(cache.prune_cache(at + 60.0), Ok(0));
+            let room = cache.room("garden").unwrap().expect("the room is shown");
+            assert_eq!((room.title.as_str(), room.last_seq), ("Garden", 0));
+            assert_eq!(send(&mut store, &mut cache, at), [], "after {days} days");
+        }
+        let gone = invited + 31.0 * DAY;
+        assert_eq!(cache.prune_cache(gone + 60.0), Ok(1));
+        assert_eq!(send(&mut store, &mut cache, gone), []);
+        // The room is back with its next message, and with nothing older.
+        say(&mut store, "again", gone);
+        assert_eq!(send(&mut store, &mut cache, gone).last(), Some(&1));
+        let held = cache.tail("garden", 10).unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!((held[0].seq, held[0].body.as_str()), (2, "again"));
+    }
+}
+
+#[test]
 fn a_removed_place_still_counts_for_those_who_come_after_it() {
     let homes = Store::new("participants-places-home");
     let caches = Store::new("participants-places-cache");

@@ -1015,3 +1015,51 @@ fn a_member_that_was_taken_out_and_goes_on_reaches_nobody() {
     });
     assert_eq!(rooms(&fixture), before);
 }
+
+#[test]
+fn a_pushed_room_of_only_old_messages_stays_to_be_seen() {
+    const MONTH: u64 = 30 * 86_400_000;
+    let mut fixture = shared_room();
+    let desk = serde_json::json!({"v":1,"op":"create_room","room":"desk","title":"Desk"});
+    fixture.founder.dispatch(desk).unwrap();
+    let old = |room: &str, age: u64| {
+        let mut push = pushed(&fixture, room);
+        push.messages[0].sent_at -= age;
+        push
+    };
+    // Its messages come after it, to a room that has nothing yet.
+    let mut opened = old("porch", 0);
+    opened.messages.clear();
+    let mut filled = old("porch", MONTH + 60_000);
+    filled.participants = Some(wire::PushedParticipants {
+        after: 2,
+        keys: vec![],
+    });
+    let pushes = [
+        old("desk", MONTH + 60_000),
+        old("attic", MONTH + 60_000),
+        // Young enough to be kept, and past it by the next prune.
+        old("cellar", MONTH - 60_000),
+        opened,
+        filled,
+    ];
+    let frames = pushes.map(|push| Request::RoomPush { push });
+    let mut said = asks(&fixture, &frames);
+    assert_eq!(said.remove(0), refused(wire::BAD_POST), "an id held here");
+    let cached = |said: &Said| matches!(said, Some(Answer::Cached { .. }));
+    assert!(said.iter().all(cached), "ids that are free: {said:?}");
+
+    // Whoever asked that way is seen to have, for as long as with a new message.
+    let day = 86_400.0;
+    for (later, seen) in [(0.1, true), (29.0, true), (31.0, false)] {
+        let at = now().unwrap() + later * day;
+        fixture.founder.store.prune_cache(at).unwrap();
+        let list = serde_json::json!({"v":1,"op":"list_rooms","networks":true});
+        let list = fixture.founder.dispatch(list).unwrap().rooms.unwrap();
+        let listed = |id: &str| list.iter().any(|row| row.id == id);
+        for room in ["attic", "cellar", "porch"] {
+            assert_eq!(listed(room), seen, "{room} after {later} days");
+        }
+        assert!(listed("desk"), "a room opened here stays");
+    }
+}

@@ -429,8 +429,8 @@ or drops it with `outbox_decline`.
   entries do not count toward that bound. Unreachable entries, and sent ones their home never sends back, are removed after 30 days, and
   outbox entries whose room is no longer cached are removed.
 - A member keeps cached messages for 30 days, pruning once an hour, and stores none that are older when they come.
-  A cached room is removed when its newest message is older than 30 days, or when it has no
-  messages and its last applied push is older than 30 days. Rooms opened here are untouched.
+  A cached room is removed when it has no message from the last 30 days and its last applied push is
+  older than 30 days too, so one whose messages are all older stays listed, empty, until then. Rooms opened here are untouched.
   A new cache starts at the first message sent within the last 30 days, then receives every
   following sequence number in order (one past its author's rate is not kept: below). A missing batch changes neither messages nor status;
   the member answers how far it holds so the home can resume there.

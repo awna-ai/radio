@@ -2,6 +2,7 @@ use super::*;
 use crate::store::tests::Store;
 
 const NOW: f64 = 4_000_000.0;
+const DAY: f64 = 86_400.0;
 const NETWORK: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 fn key() -> String {
     "a".repeat(64)
@@ -587,35 +588,45 @@ fn mismatched_cache_push_ignores_invalid_snapshot() {
 }
 
 #[test]
-fn prune_cache_drops_old_rooms_even_with_recent_cache_activity() {
+fn a_cached_room_stays_thirty_days_after_its_last_push() {
     let fixture = Store::new("cache-old-room");
     let mut store = fixture.open();
+    let later = NOW + 31.0 * DAY;
     let mut batch = push();
-    let later = NOW + 31.0 * 86400.0;
-    assert_eq!(
-        store.cache_push(NETWORK, "home", &key(), &batch, later),
-        Ok(7)
-    );
-    assert!(
-        store.room(&batch.room).unwrap().is_none(),
-        "a room whose newest message is old must be dropped even when cached recently"
-    );
-    batch.room = "empty-cache".into();
-    batch.messages[0].sent_at = later;
-    store
-        .cache_push(NETWORK, "home", &key(), &batch, later)
-        .unwrap();
-    store
-        .conn
-        .execute("DELETE FROM messages WHERE room = ?1", [&batch.room])
-        .unwrap();
-    assert_eq!(store.prune_cache(later + 1.0), Ok(0));
-    assert!(
-        store.room(&batch.room).unwrap().is_some(),
-        "an already empty recent cache lives until cached_at expires"
-    );
-    assert_eq!(store.prune_cache(later + 30.0 * 86400.0 + 1.0), Ok(1));
-    assert!(store.room(&batch.room).unwrap().is_none());
+    let mut fill = |store: &mut RoomStore, room: &str, sent_at: f64| {
+        batch.room = room.into();
+        batch.messages[0].sent_at = sent_at;
+        let through = store.cache_push(NETWORK, "home", &key(), &batch, later);
+        assert_eq!(through, Ok(7), "{room}");
+    };
+    fill(&mut store, "old", NOW);
+    fill(&mut store, "aging", later - 30.0 * DAY + 60.0);
+    fill(&mut store, "ahead", later);
+    // By a clock that is ahead of this one.
+    let mut ahead = push();
+    ahead.room = "ahead".into();
+    ahead.after = 7;
+    ahead.messages[0].seq = 8;
+    ahead.messages[0].sent_at = later + 200.0;
+    let through = store.cache_push(NETWORK, "home", &key(), &ahead, later);
+    assert_eq!(through, Ok(8));
+    let mut all = |at: f64| {
+        let removed = store.prune_cache(at).unwrap();
+        let held = ["old", "aging", "ahead"].map(|room| {
+            let messages = store.tail(room, 32).unwrap().len();
+            let status = store.status(room, at).unwrap().len();
+            store.room(room).unwrap().map(|_| (messages, status))
+        });
+        (removed, held)
+    };
+    let [empty, one, two] = [0, 1, 2].map(|messages| Some((messages, 1)));
+    assert_eq!(all(later), (0, [empty, one, two]));
+    // The hour's prune takes the message, and leaves the room that somebody sent just now.
+    assert_eq!(all(later + 3600.0), (0, [empty, empty, two]));
+    let month = later + 30.0 * DAY;
+    assert_eq!(all(month - 1.0), (0, [empty, empty, two]));
+    assert_eq!(all(month + 1.0), (2, [None, None, one]));
+    assert_eq!(all(month + 201.0), (1, [None, None, None]));
 }
 
 #[test]

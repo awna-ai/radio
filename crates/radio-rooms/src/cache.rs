@@ -195,7 +195,8 @@ impl RoomStore {
         let through = messages.last().map_or(held, |message| message.seq);
         let old = |message: &Message| message.sent_at < now - CACHE_AGE;
         for (message, pushed) in messages.iter().zip(&push.messages) {
-            // What the next prune would drop is not stored: a push reads no more than it brings.
+            // What the next prune would drop is not stored: a push reads no more than it brings. The room
+            // is, even with nothing in it, so that nobody asks unseen whether an id is held here.
             if old(message) {
                 continue;
             }
@@ -236,10 +237,6 @@ impl RoomStore {
         tx.prepare_cached("INSERT INTO room_cache (room, home_key, through, cached_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (room) DO UPDATE SET through = excluded.through, cached_at = excluded.cached_at")
             .and_then(|mut stmt| stmt.execute(params![push.room, home_key, through as i64, now])).map_err(|_| UNWRITABLE)?;
         super::outbox::remove_cached(&tx)?;
-        if !messages.is_empty() && messages.iter().all(old) {
-            tx.prepare_cached("DELETE FROM rooms WHERE id = ?1 AND NOT EXISTS(SELECT 1 FROM messages WHERE room = ?1)")
-                .and_then(|mut stmt| stmt.execute([&push.room])).map_err(|_| UNWRITABLE)?;
-        }
         tx.commit().map_err(|_| UNWRITABLE)?;
         Ok(Positions {
             through,
@@ -371,10 +368,11 @@ fn aged(conn: &Connection, now: f64) -> Result<Vec<String>, String> {
         .map_err(|_| UNREADABLE.into())
 }
 
-/// Removes one cached room's messages older than thirty days, and the room when it holds none newer.
+/// Removes one cached room's messages older than thirty days, and the room when it holds none newer
+/// and its last push is that old too: its messages' times are its home's word, and the push's is not.
 /// Returns the number of rooms removed. A room no longer cached is left as it is.
 fn prune(conn: &Connection, room: &str, now: f64) -> Result<usize, String> {
-    let removed = conn.prepare_cached("DELETE FROM rooms WHERE id = (SELECT room FROM room_cache WHERE room = ?1 AND COALESCE((SELECT MAX(sent_at) FROM messages WHERE room = ?1), cached_at) < ?2)")
+    let removed = conn.prepare_cached("DELETE FROM rooms WHERE id = (SELECT room FROM room_cache WHERE room = ?1 AND cached_at < ?2 AND NOT EXISTS(SELECT 1 FROM messages WHERE room = ?1 AND sent_at >= ?2))")
         .and_then(|mut stmt| stmt.execute(params![room, now - CACHE_AGE])).map_err(|_| UNWRITABLE)?;
     conn.prepare_cached("DELETE FROM messages WHERE room = (SELECT room FROM room_cache WHERE room = ?1) AND sent_at < ?2")
         .and_then(|mut stmt| stmt.execute(params![room, now - CACHE_AGE]))
