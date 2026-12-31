@@ -2,6 +2,15 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-30: D93. The two sides of a shared room don't compare its secret
+
+Participants of a room compare its secret (D50), each over its own network's link. In a room shared with a linked network each side therefore compares only
+within itself, and no comparison shows when the home gave the linked side a secret that wasn't made from the room's own (D87).
+
+- **A computer in both networks doesn't compare across.** It has a key in each, and the other side knows it by the one that was invited. To be answered there it would have to show that both keys are its own, which anyone it asks could pass on, and which can't be taken back. Separate keys are there to prevent that (N2, D81). So the gap is written down in `SECURITY.md`, and `CONTRACT.md` says what a `read` without the sentence means in such a room.
+- **Signed posts can close it.** When a post is signed by its author (N12, not built), it can carry, under the signature, a hash of the linked side's secret, which both sides can have. The first one by somebody other than the home that is passed on from the other side then shows a difference, and no key but its author's.
+- **It doesn't settle the home's own key.** Whether the home may show it, so that what it hides or mutes reaches the linked side (D89), is still open.
+
 ## 2026-12-30: D92. The personal link carries what a hide and its undo need in a shared room
 
 A room shared between the personal network and a linked one went over the personal link without its secret, who was taken out, lifted
