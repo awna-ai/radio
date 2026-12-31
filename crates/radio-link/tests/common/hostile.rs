@@ -184,7 +184,7 @@ impl Squatter {
         Self { taken, task }
     }
 
-    /// How often it was let in.
+    /// How often its dial was answered. One that is refused after that counts too.
     pub fn taken(&self) -> u64 {
         self.taken.load(Ordering::SeqCst)
     }

@@ -416,7 +416,11 @@ fn what_is_out_of_date_changes_nothing_when_it_is_said_again() {
     });
 }
 
-/// Says as much as the topic takes, until it is told to stop. How much that was.
+/// The most a flood says in the gate, where three computers in one process each keep it for 30
+/// seconds: about 1 GB in all. The test is over long before.
+const FLOOD: u64 = 200_000;
+
+/// Says as much as the topic takes, until it is told to stop or has said `most`. How much that was.
 struct Flood {
     said: Arc<AtomicU64>,
     over: Arc<AtomicBool>,
@@ -429,6 +433,7 @@ impl Flood {
         fleet: &Fleet,
         wren: &SecretKey,
         at: &SecretKey,
+        most: u64,
     ) -> Self {
         let (said, over) = (
             Arc::new(AtomicU64::new(0)),
@@ -443,7 +448,7 @@ impl Flood {
         let (wren, newest) = (wren.clone(), fleet.computer(wren, 1));
         on.handle.spawn(async move {
             let mut nth: u64 = 1;
-            while !stop.load(Ordering::SeqCst) {
+            while !stop.load(Ordering::SeqCst) && nth <= most {
                 nth += 1;
                 let bytes = match nth % 4 {
                     // Looked at up to its signature.
@@ -453,7 +458,8 @@ impl Flood {
                         }
                         record(forged.clone())
                     }
-                    // Looked up in the store: the founder did sign it, and it was seen before.
+                    // Looked up in the store: the founder did sign it, and the computer it names is
+                    // already known.
                     1 => {
                         let mut bytes = genuine.clone();
                         bytes.resize(bytes.len() + (nth / 4 % 2000) as usize, b' ');
@@ -556,13 +562,14 @@ impl Flooded {
         }
     }
 
-    fn flood(&self) -> Flood {
+    fn flood(&self, most: u64) -> Flood {
         Flood::start(
             &self.elsewhere,
             self.member.clone(),
             &self.fleet,
             &self.wren,
             &self.cedar,
+            most,
         )
     }
 
@@ -601,7 +608,7 @@ impl Flooded {
 #[test]
 fn a_flooded_computer_still_hears_the_others() {
     let it = Flooded::new();
-    let flood = it.flood();
+    let flood = it.flood(FLOOD);
     within(WAIT, "the flood never began", || flood.said() > 500);
     let record = it.publish();
     within(Duration::from_secs(60), "the record never arrived", || {
@@ -615,6 +622,10 @@ fn a_flooded_computer_still_hears_the_others() {
     within(Duration::from_secs(60), "the removal never arrived", || {
         it.garden.state(&it.cedar) == Some(State::Removed)
     });
+    assert!(
+        flood.said() < FLOOD,
+        "the flood ended before the removal arrived"
+    );
     // Of all that was said, one line is kept: the first version the member gave of its own record.
     let mine = it.wren.public().to_string();
     let kept: Vec<_> = it
@@ -703,9 +714,21 @@ fn members_that_hold_every_place_cannot_hide_a_removal_or_stay_once_blocked() {
     );
     let elsewhere = Elsewhere::new();
     let on = &elsewhere.handle;
+    // The first also names computers it made up, so the ones to try next are all of its choosing.
+    let nowhere = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let made_up = nowhere.local_addr().unwrap();
     let hold: Vec<_> = keys
         .iter()
-        .map(|key| on.block_on(Squatter::new(key.clone(), fleet.id(), garden.at(), None)))
+        .enumerate()
+        .map(|(nth, key)| {
+            let inventing = (nth == 0).then_some(made_up);
+            on.block_on(Squatter::new(
+                key.clone(),
+                fleet.id(),
+                garden.at(),
+                inventing,
+            ))
+        })
         .collect();
     let all: HashSet<_> = keys.iter().map(SecretKey::public).collect();
     within(WAIT, "they never held every place", || {
@@ -763,14 +786,15 @@ fn memory() -> u64 {
         .unwrap()
 }
 
-/// What a flood costs, for the rows on it in `.ai/SECURITY.md`. Both ends are in this process.
+/// What a flood costs, for the rows on it in `.ai/SECURITY.md`. Three computers are in this
+/// process: the member, the one it sends to, and the neighbour that one passes each message on to.
 /// `cargo test --release -p radio-link --test hostile_gossip -- --ignored --nocapture flood`.
 #[test]
 #[ignore]
 fn a_flood_measured() {
     let it = Flooded::new();
     let (began, before) = (Instant::now(), memory());
-    let flood = it.flood();
+    let flood = it.flood(u64::MAX);
     let record = it.publish();
     for nth in 1..=9 {
         std::thread::sleep(Duration::from_secs(5));
