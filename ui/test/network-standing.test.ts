@@ -164,7 +164,7 @@ describe('how the person treats a network', () => {
     expect(page(w).find('[role=status]').exists()).toBe(false)
   })
 
-  it('says that nothing was asked when Radio can’t be reached', async () => {
+  it('says that nothing changes without a yes when Radio didn’t answer', async () => {
     const w = await screen(radio({ network_scope_set: 'unreachable' }), 'studio')
     await press(w, 'External')
     expect(plain(page(w).get('.invalid-feedback').text())).toBe("Radio didn't answer. Nothing changes unless you say so in its own alert, should that still show.")
@@ -179,6 +179,31 @@ describe('direct connections', () => {
     await pick(w, 'library')
     await press(w, 'Allow direct connections')
     expect(sent(fake, 'network_direct_set')).toEqual([{ network: studio, port: 7342 }, { network: library, port: 7343 }])
+    await press(w, 'Allow direct connections')
+    expect(sent(fake, 'network_direct_set')[2]).toEqual({ network: library, port: 7343 })
+    await page(w).get('[role=status] .btn-close').trigger('click')
+    await pick(w, 'studio')
+    fake.change(studio, { direct_port: 7342 })
+    await tick()
+    await press(w, 'Use the relay only')
+    fake.change(studio, { direct_port: undefined })
+    await tick()
+    await pick(w, 'library')
+    await press(w, 'Allow direct connections')
+    expect(sent(fake, 'network_direct_set').at(-1)).toEqual({ network: library, port: 7342 })
+  })
+
+  it('counts the port of an ask that Radio hasn’t taken yet, and not of one it refused', async () => {
+    const answers: ((value: Record<string, unknown>) => void)[] = []
+    const fake = radio({ network_direct_set: () => new Promise<Record<string, unknown>>(resolve => { answers.push(resolve) }) }, [network(studio, 'studio', 'internal'), network(library, 'library', 'internal')])
+    const w = await screen(fake, 'studio')
+    await press(w, 'Allow direct connections')
+    await pick(w, 'library')
+    await press(w, 'Allow direct connections')
+    expect(sent(fake, 'network_direct_set').map(request => request?.port)).toEqual([7342, 7343])
+    answers[0]!(refuse('too many steps wait for confirmation')); answers[1]!(refuse('too many steps wait for confirmation')); await flushPromises()
+    await press(w, 'Allow direct connections')
+    expect(sent(fake, 'network_direct_set').at(-1)?.port).toBe(7342)
   })
 
   it('asks for a port no other network has, and says so until Radio shows it', async () => {
@@ -326,6 +351,16 @@ describe('this computer’s name in a network', () => {
     expect(says(w)).toContain('“Jordan”')
   })
 
+  it('reads the name again when Radio didn’t say whether it changed it', async () => {
+    const fake = radio({ network_name_set: request => { fake.state.name = String(request?.name); return 'unreachable' } })
+    const w = await screen(fake, 'studio')
+    await press(w, 'Change name')
+    await page(w).get('input').setValue('Jo')
+    await page(w).get('form').trigger('submit'); await flushPromises()
+    expect(plain(page(w).get('.invalid-feedback').text())).toBe("Radio didn't answer, so this may have been done or not. See which before you try again.")
+    expect(says(w)).toContain('“Jo”')
+  })
+
   it('takes a name of 64 bytes, and none that is longer, empty or the one it has', async () => {
     const w = await screen(radio(), 'studio')
     await press(w, 'Change name')
@@ -416,19 +451,92 @@ describe('leaving a network, and deleting what stays of it', () => {
     await press(w, 'Delete makers here')
     await press(w, 'Delete it all')
     expect(w.find('.network-page').exists()).toBe(false)
-    expect(says(w)).toContain("Radio deleted the rooms of makers, but couldn't delete its keys, so they may still be on this computer.")
+    expect(says(w)).toContain("Radio deleted the rooms of makers, but couldn't delete all of its files, so its keys may still be on this computer.")
     await tick(2)
-    expect(says(w)).toContain("couldn't delete its keys")
+    expect(says(w)).toContain("couldn't delete all of its files")
     await w.get('[aria-label="Close"]').trigger('click')
-    expect(says(w)).not.toContain("couldn't delete its keys")
+    expect(says(w)).not.toContain("couldn't delete all of its files")
+  })
+
+  /** A left makers whose delete Radio answers by hand, after it took the network from its list. */
+  function slowDelete() {
+    let answer!: (value: Record<string, unknown>) => void
+    const fake = radio({ network_forget: () => new Promise<Record<string, unknown>>(resolve => { answer = value => { fake.state.rows = fake.state.rows.filter(row => row.id !== makers); resolve(value) } }) },
+      [network(home, 'home', 'personal'), network(studio, 'studio', 'internal'), network(library, 'library', 'internal', { state: 'left' }), network(makers, 'makers', 'external', { state: 'left' })])
+    return { fake, answer: async (value: Record<string, unknown>) => { answer(value); await flushPromises() } }
+  }
+  const files = "couldn't delete all of its files"
+
+  it('says so also when the person looks at another network by then, until they close it or a delete is whole', async () => {
+    const { fake, answer } = slowDelete()
+    const w = await screen(fake, 'makers')
+    await press(w, 'Delete makers here')
+    await press(w, 'Delete it all')
+    await pick(w, 'studio')
+    await answer(refuse('the network folder is not usable'))
+    expect(says(w)).toContain(`Radio deleted the rooms of makers, but ${files}`)
+    await press(w, 'Leave studio')
+    await press(w, 'Leave it')
+    expect(says(w)).toContain(files)
+    await pick(w, 'library')
+    await press(w, 'Delete library here')
+    await press(w, 'Delete it all')
+    await answer({ ok: true })
+    expect(says(w)).not.toContain(files)
+  })
+
+  it('claims nothing of files when it is a leave that Radio refuses', async () => {
+    const fake = radio({ network_leave: () => { fake.state.rows = fake.state.rows.filter(row => row.id !== studio); return refuse('the network folder is not usable') } })
+    const w = await screen(fake, 'studio')
+    await press(w, 'Leave studio')
+    await press(w, 'Leave it')
+    expect(w.find('.network-page').exists()).toBe(false)
+    expect(says(w)).not.toContain(files)
+  })
+
+  it('claims nothing of a leave that ended without an answer once the list shows it', async () => {
+    let fail!: () => void
+    const fake = radio({ network_leave: () => new Promise((_, reject) => { fail = () => reject(new Error('timeout')) }) })
+    const w = await screen(fake, 'studio')
+    await press(w, 'Leave studio')
+    await press(w, 'Leave it')
+    fake.change(studio, { state: 'left' })
+    await tick()
+    fail(); await flushPromises()
+    expect(buttons(w)).toContain('Delete studio here')
+    expect(page(w).find('.invalid-feedback').exists()).toBe(false)
+  })
+
+  it('takes the keyboard from nobody who types elsewhere by then', async () => {
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    let answer!: () => void
+    const fake = radio({ network_name_set: () => new Promise<Record<string, unknown>>(resolve => { answer = () => resolve({ ok: true, network_participant: own('Jo') }) }) })
+    const w = mount(RadioScreen, { props: { words, tab: 'networks' }, attachTo: document.body, global: { provide: { [radioTransport.key as symbol]: fake } } })
+    mounted.push(w); await flushPromises()
+    await pick(w, 'studio')
+    await press(w, 'Leave studio')
+    elsewhere.focus()
+    fake.change(studio, { state: 'removed' })
+    await tick()
+    expect(document.activeElement).toBe(elsewhere)
+    fake.change(studio, { state: 'member' })
+    await tick()
+    await press(w, 'Change name')
+    await page(w).get('input').setValue('Jo')
+    await page(w).get('form').trigger('submit')
+    elsewhere.focus()
+    answer(); await flushPromises()
+    expect(page(w).find('form').exists()).toBe(false)
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
   })
 
   it('claims no deleted rooms while the network is still in Radio’s list', async () => {
-    const w = await screen(radio({ network_forget: refuse('the link folder is not usable') }, [network(makers, 'makers', 'external', { state: 'left' })]), 'makers')
+    const w = await screen(radio({ network_forget: refuse('the network folder is not usable') }, [network(makers, 'makers', 'external', { state: 'left' })]), 'makers')
     await press(w, 'Delete makers here')
     await press(w, 'Delete it all')
-    expect(plain(page(w).get('.invalid-feedback').text())).toBe('Radio refused it: the link folder is not usable')
-    expect(says(w)).not.toContain("couldn't delete its keys")
+    expect(plain(page(w).get('.invalid-feedback').text())).toBe('Radio refused it: the network folder is not usable')
+    expect(says(w)).not.toContain("couldn't delete all of its files")
   })
 
   it.each(['no such network', 'unreachable'])('claims no kept keys when a delete ends with %s and the network is gone', async answer => {
@@ -437,17 +545,17 @@ describe('leaving a network, and deleting what stays of it', () => {
     await press(w, 'Delete makers here')
     await press(w, 'Delete it all')
     expect(w.find('.network-page').exists()).toBe(false)
-    expect(says(w)).not.toContain("couldn't delete its keys")
+    expect(says(w)).not.toContain("couldn't delete all of its files")
   })
 
   it('shows which one it is when another network has the same name', async () => {
     const w = await screen(radio({}, [network(studio, 'studio', 'internal'), network(makers, 'studio', 'external', { state: 'left' })]))
     await pick(w, 'cccccccc')
     await press(w, 'Delete studio (cccccccc) here')
-    expect(says(w)).toContain(`Another network has this name too. This one is External and its id is ${makers}`)
+    expect(says(w)).toContain(`Another network has this name too. This one: External, with the id ${makers}`)
     await pick(w, 'bbbbbbbb')
     await press(w, 'Leave studio (bbbbbbbb)')
-    expect(says(w)).toContain(`This one is Internal and its id is ${studio}`)
+    expect(says(w)).toContain(`This one: Internal, with the id ${studio}`)
     const other = await screen(radio(), 'studio')
     await press(other, 'Leave studio')
     expect(says(other)).not.toContain('Another network has this name')
@@ -491,7 +599,7 @@ describe('leaving a network, and deleting what stays of it', () => {
     expect(sent(fake, 'network_forget')).toEqual([])
     for (const said of ["can't be brought back", 'drafts that wait for your review', 'recovery key', 'It stays marked external']) expect(says(w)).toContain(said)
     await press(w, 'Delete it all')
-    expect(says(w)).not.toContain("couldn't delete its keys")
+    expect(says(w)).not.toContain("couldn't delete all of its files")
     expect(sent(fake, 'network_forget')).toEqual([{ network: makers }])
     expect(w.find('.network-page').exists()).toBe(false)
     expect(w.get('.network-list').text()).not.toContain('makers')
@@ -639,7 +747,7 @@ it('knows each of these refusals by the words Radio has for it', () => {
   const daemon = ['radio/src/server.rs', 'radio/src/server/marks.rs', 'radio/src/server/relay_ops.rs', 'radio/src/deliberation.rs', 'radio-link/src/fleet_db.rs', 'radio-link/src/endpoint.rs', 'radio-link/src/participant.rs', 'radio-rooms/src/store.rs']
     .map(file => readFileSync(join(process.cwd(), '../crates', file), 'utf8')).join('\n')
   for (const message of Object.keys(refusals)) expect(daemon, message).toContain(`"${message}"`)
-  for (const files of ['the network folder is not usable', 'the link folder is not usable']) expect(daemon).toContain(`"${files}"`)
+  expect(daemon).toContain('const FOLDER: &str = "the network folder is not usable"')
 })
 
 it('changes no mark on a shared computer, but its name there and leaving', async () => {

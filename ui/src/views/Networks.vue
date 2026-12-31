@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { networkLabel } from '../networks'
+import { apart, networkLabel, type Network } from '../networks'
+import { deleteLeft, leaveNetwork, leftFiles, standingWords } from '../standing'
 import { radioTransport, type Computer } from '../transport'
 import type { Join } from './useJoin'
 import { useNetworks } from './useNetworks'
@@ -23,12 +24,20 @@ const listed = computed(() => networks.value?.map(network => `${network.id} ${ne
 const label = computed(() => shown.value ? networkLabel(shown.value.id, all.value) : '')
 function showJoined(id: string): void { props.join.close(); select(id) }
 const links = computed(() => personal.value ? details.value.get(personal.value.id) : undefined)
-/** Radio can stop part-way through a delete, after the network went from its list and its page from here. */
-const halfway = ref<{ id: string; label: string } | null>(null)
-const halfDeleted = computed(() => halfway.value && networks.value && !networks.value.some(network => network.id === halfway.value!.id) ? halfway.value : null)
-function left(files: boolean): void {
-  halfway.value = files ? { id: shown.value!.id, label: label.value } : null
-  void refresh()
+/** The network whose rooms Radio deleted, but not all of its files. Its page is gone by then. */
+const halfDeleted = ref<string | null>(null)
+/** Here and not in the page, which goes when the person opens another network before Radio answers. */
+async function leave(network: Network, label: string): Promise<string | null> {
+  const deletes = network.state === 'left'
+  try {
+    await (deletes ? deleteLeft : leaveNetwork)(transport, network.id)
+    // A whole delete takes the files along that an earlier one left.
+    if (deletes) halfDeleted.value = null
+    return null
+  } catch (reason) {
+    if (deletes && await leftFiles(transport, network.id, reason)) halfDeleted.value = label
+    return standingWords(reason, apart(label))
+  } finally { void refresh() }
 }
 </script>
 
@@ -43,11 +52,11 @@ function left(files: boolean): void {
         <KeptNetworks :listed="listed" :shared-computer="sharedComputer" />
       </div>
       <div class="col-12 col-lg-8">
-        <div v-if="halfDeleted" class="alert alert-danger alert-dismissible" role="alert">
-          <div>Radio deleted the rooms of <bdi>{{ halfDeleted.label }}</bdi>, but couldn't delete its keys, so they may still be on this computer.</div>
-          <button type="button" class="btn-close" aria-label="Close" @click="halfway = null" />
+        <div v-if="halfDeleted !== null" class="alert alert-danger alert-dismissible" role="alert">
+          <div>Radio deleted the rooms of <bdi>{{ halfDeleted }}</bdi>, but couldn't delete all of its files, so its keys may still be on this computer.</div>
+          <button type="button" class="btn-close" aria-label="Close" @click="halfDeleted = null" />
         </div>
-        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :marks="marks" :shared-computer="sharedComputer" @named="named(shown.id, $event)" @changed="left" />
+        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :marks="marks" :shared-computer="sharedComputer" @named="named(shown.id, $event)" :leave="() => leave(shown!, label)" />
         <template v-else>
           <Computers :apps="props.apps" :shared="sharedComputer" :on-start-radio="onStartRadio" @changed="emit('changed')" @log="emit('log')" />
           <NetworkLinks v-if="personal" class="mt-3" :network="personal" label="Your personal network" :networks="all" :links="links?.links" :error="links?.linksError ?? null" :shared-computer="sharedComputer" />

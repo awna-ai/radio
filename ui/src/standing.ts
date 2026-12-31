@@ -1,4 +1,4 @@
-import type { Network } from './networks'
+import { readNetworks, type Network } from './networks'
 import { readParticipant, type Participant } from './quotes'
 import { refusalWords } from './refusals'
 import { callRadio, RadioError, unreadableMessage, type RadioTransport } from './transport'
@@ -93,6 +93,10 @@ export function standingWords(reason: unknown, network: string): string {
   if (kind === 'unreadable') return "Radio's answer couldn't be read. See whether anything changed before you try again."
   return said.get(message)?.(network) ?? refusalWords(message, network)
 }
-/** What Radio says when it deleted a network's rooms and its entry, then couldn't delete the files of its keys. */
-const filesLeft = ['the network folder is not usable', 'the link folder is not usable']
-export function leftFiles(reason: unknown): boolean { return filesLeft.includes((reason as RadioError).message) }
+/** What Radio says when it deleted a network's rooms and its entry, but not all of its files. It can say so before it deletes anything too. */
+const filesLeft = 'the network folder is not usable'
+/** Whether a delete that failed for `reason` took the network from Radio's list and left files of it. */
+export async function leftFiles(transport: RadioTransport, network: string, reason: unknown): Promise<boolean> {
+  if ((reason as RadioError).message !== filesLeft) return false
+  try { return !(await readNetworks(transport)).some(item => item.id === network) } catch { return false }
+}

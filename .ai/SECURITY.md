@@ -1923,10 +1923,11 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   until the person says so in its own alert (N15), so the page goes on showing what `network_list` says, with a line that Radio asks. It never
   shows a change as made because it was asked. Radio tells no app of a Cancel, so the line stays until the network reads as asked, this computer is no longer a
   member or the person closes it. Where a yes may show nowhere (this computer's part of *Work together*, or external said again), the line says that this screen can't see the answer. An answer without `confirming` is shown as unreadable, never as done. The port of a direct connection
-  is one the page picks, from 7342, that no network in the list has and that no other ask still waits with; Radio checks it again. `network_list` says that everyone has *Work together* on, never
+  is one the page picks, from 7342, that no network in the list has and that the page didn't ask for another network whose line still stands; Radio checks it again. `network_list` says that everyone has *Work together* on, never
   that this computer has, so the page says that and offers both. `network_name_set`, `network_leave` and `network_forget` have no alert
   (a gap below). The page asks twice before it leaves or deletes, says what goes for good, shows the whole id and the scope when another network has the same name, and offers
-  neither for the personal network. When Radio didn't answer one of the three, the page says that it may have been done. When Radio deleted the rooms but not the key files, it says so.
+  neither for the personal network. When Radio didn't answer one of the three, the page says that it may have been done. When Radio answers that the network folder isn't usable and the network is gone from its list,
+  the view says that the keys may still be on this computer. Radio also answers `ok` over files it leaves because they aren't in its own folders, and the view can't tell that.
   `network_left_list` is read when the view opens, when the networks change, once a minute, and every five seconds while a delete was asked. It asks for
   100 entries at most, says when there may be more, and shows each by the start of its id, since its name went with it. What Radio refuses is
   said in this screen's own words where it knows the refusal, else as Radio's fixed phrase after *Radio refused it*.

@@ -14,8 +14,8 @@ import ScopeBadge from './ScopeBadge.vue'
 import TreatAs from './TreatAs.vue'
 import WorkTogether from './WorkTogether.vue'
 import WorksTogether from './WorksTogether.vue'
-const props = defineProps<{ network: Network; label: string; networks: Network[]; detail?: NetworkDetail; marks: Marks; /** Whether this computer is a shared one. */ sharedComputer: boolean }>()
-const emit = defineEmits<{ named: [participant: Participant]; /** The network was left or deleted here, or Radio refused, maybe with files of its keys left. */ changed: [files: boolean] }>()
+const props = defineProps<{ network: Network; label: string; networks: Network[]; detail?: NetworkDetail; marks: Marks; /** Leaves it, or deletes what stays of it, and answers why it couldn't. */ leave: () => Promise<string | null>; /** Whether this computer is a shared one. */ sharedComputer: boolean }>()
+const emit = defineEmits<{ named: [participant: Participant | null] }>()
 const own = computed(() => props.detail?.people?.find(person => person.own)?.participant)
 const count = computed(() => props.detail?.people ? countWords(props.detail.people.length, props.detail.more) : null)
 /** Whether this screen knows what a network of this scope does. A later Radio may add one. */
@@ -64,6 +64,6 @@ const gone = computed(() => ['left', 'removed'].includes(props.network.state) ? 
       </div>
       <NetworkPeople :people="detail?.people" :more="detail?.more ?? false" :error="detail?.peopleError ?? null" />
     </template>
-    <LeaveNetwork v-if="network.scope !== 'personal' && ['member', 'left', 'removed'].includes(network.state)" :network="network" :label="label" @changed="emit('changed', $event)" />
+    <LeaveNetwork v-if="network.scope !== 'personal' && ['member', 'left', 'removed'].includes(network.state)" :network="network" :label="label" :leave="leave" />
   </div>
 </template>

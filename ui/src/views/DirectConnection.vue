@@ -6,7 +6,7 @@ import type { Marks } from './useMarks'
 import MarkNote from './MarkNote.vue'
 const props = defineProps<{ network: Network; label: string; networks: Network[]; marks: Marks; /** Whether this computer is a shared one. */ sharedComputer: boolean }>()
 const state = computed(() => props.marks.of(props.network.id, 'direct'))
-function change(): void { void props.marks.ask(props.network, props.label, { kind: 'direct', port: props.network.direct ? null : freePort(props.networks, props.marks.ports()) }) }
+function change(): void { void props.marks.ask(props.network, props.label, { kind: 'direct', port: props.network.direct ? null : freePort(props.networks, props.marks.portsBut(props.network.id)) }) }
 </script>
 
 <template>
