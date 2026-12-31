@@ -2712,6 +2712,19 @@ impl Moderated {
         }
     }
 
+    /// Waits until the round in which a node reads the others' moderation records as it starts is
+    /// over, answered or not. Until then a record may reach it that way too, from whoever holds it.
+    fn until_read(&self, node: &Node) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while node.link().moderation_rounds() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the node's first round never ended"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Waits until `computer` holds exactly `records`, in any order.
     fn until_holds(&self, computer: &Computer, records: &[&ModerationRecord]) {
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -3498,6 +3511,7 @@ fn a_member_that_was_off_gets_a_hide_signed_meanwhile() {
     let network = Moderated::new();
     let garden = network.starts(&network.garden, ONCE);
     let cedar = network.starts(&network.cedar, ONCE);
+    network.until_read(&garden);
     let hides = [network.cedar.hides(1), network.cedar.hides(2)];
     assert!(network.garden.holds().is_empty());
     let pending = cedar.push_moderation(hides.to_vec()).unwrap();
@@ -3530,6 +3544,7 @@ fn a_push_hands_over_what_is_against_a_participant_before_the_hides() {
     let network = Moderated::new();
     let garden = network.starts(&network.garden, ONCE);
     let cedar = network.starts(&network.cedar, ONCE);
+    network.until_read(&cedar);
     let hides = [network.garden.hides(1), network.garden.hides(2)];
     let mutes = [
         network.garden.mutes_someone(),
@@ -3588,11 +3603,15 @@ fn a_computer_outside_the_network_is_sent_no_record_and_answered_none() {
         assert!(sends.send_moderation(&hide).await.is_err());
         link.close().await;
     });
-    // Maple's own link would take the record if one came.
+    // A block stays on the computer that made it, so cedar would still answer maple with the hide.
+    let blocked = maple.key.public().to_string();
+    network.cedar.db().block(&blocked).unwrap();
+    // Maple's own link would take the record if one came, and it asks for them as it starts.
     let outside = network.starts(maple, ONCE);
     let pending = node.push_moderation(vec![hide.clone()]).unwrap();
     assert_eq!(pending.wait(), Ok(1), "cedar alone");
     assert_eq!(network.cedar.holds(), std::slice::from_ref(&hide));
+    network.until_read(&outside);
     assert!(maple.holds().is_empty());
     drop((outside, cedar, node));
 }
