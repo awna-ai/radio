@@ -43,8 +43,8 @@ async function end(link: NetworkLink): Promise<void> {
         <div v-if="!link.counts" class="text-secondary small mt-1">{{ linkWords(link) }}</div>
         <LinkMark v-if="link.network !== undefined && link.agreed && (link.whyNot === 'no_mark' || link.whyNot === 'other_scope') && !isMember(link.network)" :network="network" :label="label" :entry="link.entry" :why-not="link.whyNot" :linking="linking" />
         <div v-if="ending === link.entry" class="mt-2">
-          <div class="small">This ends the link for everyone in both networks, at once. Rooms the two share stay, read only. Only the founder of <bdi>{{ label }}</bdi> can do this here.</div>
-          <div class="btn-list mt-2"><button type="button" class="btn btn-sm btn-danger" @click="end(link)">Unlink for everyone</button><button type="button" class="btn btn-sm" @click="ending = null">Keep the link</button></div>
+          <div class="small"><template v-if="link.agreed">This ends the link for everyone in both networks, as soon as their computers hear of it. Rooms the two share stay, read only.</template><template v-else>This takes back the yes of <bdi>{{ label }}</bdi>, for everyone in it. If the link still stood, it ends.</template> Only the founder of <bdi>{{ label }}</bdi> can do this, on the founder's own computer.</div>
+          <div class="btn-list mt-2"><button type="button" class="btn btn-sm btn-danger" @click="end(link)">{{ link.agreed ? 'Unlink for everyone' : 'Take the yes back' }}</button><button type="button" class="btn btn-sm" @click="ending = null">Keep the link</button></div>
         </div>
         <div v-else class="mt-2"><button type="button" class="btn btn-sm" :disabled="linking.of(network.id, unlink(link))?.busy" @click="ending = link.entry">Unlink</button></div>
         <LinkNote :state="linking.of(network.id, unlink(link))" :on-close="() => linking.close(network.id, unlink(link))" />

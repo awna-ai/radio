@@ -13,7 +13,7 @@ const theirs = (ask: LinkAsk) => `${ask.name === undefined ? 'A network with no 
 const agree = (ask: LinkAsk) => ({ kind: 'agree', computer: ask.computer, entry: ask.entry } as const)
 const decline = (ask: LinkAsk) => ({ kind: 'decline', computer: ask.computer, entry: ask.entry } as const)
 const again = (ask: LinkAsk) => ({ kind: 'ask', other: ask.network } as const)
-const cancel = (ask: LinkAsk) => ({ kind: 'unlink', entry: ask.to } as const)
+const cancel = (ask: LinkAsk) => ({ kind: 'cancel', to: ask.to } as const)
 function arrived(ask: LinkAsk): string {
   if (ask.delivered === true) return "Their computer has the ask. If they decline, Radio doesn't tell you."
   if (ask.delivered === false) return "Their computer refused the ask, and Radio doesn't send it again."
@@ -26,7 +26,7 @@ function arrived(ask: LinkAsk): string {
     <div v-for="ask in asks.filter(ask => !ask.own)" :key="`${ask.computer} ${ask.entry}`" class="list-group-item">
       <div class="text-break"><bdi>{{ theirs(ask) }}</bdi> asks to link with <bdi>{{ label }}</bdi>.</div>
       <div v-if="ask.founder !== undefined" class="mt-1"><span class="badge bg-secondary-lt font-monospace text-wrap" title="Its founder's key fingerprint"><IconFingerprint class="icon me-1" />{{ ask.founder.slice(0, 16) }}</span></div>
-      <div class="text-secondary small mt-2">If you agree, a room can be opened as shared by the two, and whoever is in it reads what both sides write there. The other rooms and the keys of <bdi>{{ label }}</bdi> stay its own, and no app of theirs runs work on its computers.</div>
+      <div class="text-secondary small mt-2">If you agree, everyone in that network learns the name, the founder and the relays of <bdi>{{ label }}</bdi>. Then a room can be opened as shared by the two, and whoever is in it reads what both sides write there. The other rooms of <bdi>{{ label }}</bdi> stay its own, and the link lets no app of theirs run work on its computers.</div>
       <div v-if="ask.whyNot !== undefined" class="text-secondary small mt-2">A link {{ linkWords(ask) }}.</div>
       <LinkMark v-if="ask.whyNot !== undefined && ask.whyNot !== 'shared' && !isMember(ask.network)" :network="network" :label="label" :entry="ask.entry" :why-not="ask.whyNot" :linking="linking" />
       <div class="btn-list mt-2">

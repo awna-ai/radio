@@ -911,9 +911,9 @@ In your code:
 - **Know what the `network_link_` ops let your page do.** Forward `network_link_request`, `network_link_accept` and
   `network_link_mark` only from protocol minor 71: an older Radio asks or agrees with nobody asked. From then on nothing is
   linked, and no network marked, until the person says yes in Radio's own alert. `network_link_decline` and `network_link_unlink`
-  ask nobody. On the computer that started a network, a script that gets into your page could drop the asks that wait and end every
+  ask nobody. On the computer of a network's founder, a script that gets into your page could drop the asks that wait and end every
   link of that network, for everyone in both networks; the rooms they share are then read only. It can't link them again by
-  itself. If you would rather not allow that, refuse those two: the screen then says that Radio refused, and the person
+  itself, but it can make Radio ask about links and marks that the person never chose, and fill the places where such questions wait. If you would rather not allow that, refuse those two: the screen then says that Radio refused, and the person
   uses `radio network link` in a terminal.
 - **Refuse a `quote_post` whose `from_network` isn't a string, or without exactly one of `messages`, a list of numbers, and `result`,
   which is only ever `true`.** Radio reads `null`, and `false` for `result`, as left out, and with neither of the two it

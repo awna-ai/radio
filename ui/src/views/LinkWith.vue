@@ -30,7 +30,7 @@ function ask(): void { if (step.value) void props.linking.take(props.network.id,
         <span class="form-check-label text-break"><bdi>{{ networkLabel(other.id, networks) }}</bdi> ({{ other.scope }}){{ fits ? '' : ': a private and an external network never link' }}</span>
       </label>
       <div v-if="!options.some(option => option.fits)" class="text-secondary small mb-2">This computer is in no other network that <bdi>{{ label }}</bdi> can link with. Only a computer that is in both can ask.</div>
-      <div class="form-hint mb-2">Only the founder of <bdi>{{ label }}</bdi> can ask, on the computer that started it, and the other network's founder has to agree.</div>
+      <div class="form-hint mb-2">Only the founder of <bdi>{{ label }}</bdi> can ask, on the founder's own computer, and the other network's founder has to agree, unless they did before and never unlinked.</div>
       <div class="btn-list">
         <button type="button" class="btn btn-sm btn-primary" :disabled="step === null || state?.busy || state?.asked" @click="ask">Ask to link</button>
         <button type="button" class="btn btn-sm" @click="open = false">Close</button>

@@ -17,7 +17,7 @@ const state = computed(() => props.linking.of(props.network.id, step(same.value)
 
 <template>
   <div class="mt-2">
-    <div class="small">This computer isn't in that network, so you say how you treat it. Compare the fingerprint above with its founder first, outside Radio: anybody can give a network any name.</div>
+    <div class="small">This computer isn't in that network, so you say how you treat it. Compare the fingerprint above with its founder first, outside Radio: anybody can give a network any name.<template v-if="whyNot === 'no_mark'"> If you never said whether <bdi>{{ label }}</bdi> itself is internal or external, that comes first.</template></div>
     <div class="btn-list mt-2">
       <button v-for="scope in offered" :key="scope" type="button" class="btn btn-sm" :disabled="state?.busy || state?.asked" @click="linking.take(network.id, label, step(scope))">It is {{ scope }}</button>
     </div>

@@ -1,12 +1,13 @@
-import type { LinkAsk, Network, NetworkLink } from './networks'
+import { readLinks, type LinkAsk, type Network, type NetworkLink } from './networks'
 import { refusalWords } from './refusals'
 import { callRadio, RadioError, unreadableMessage, type RadioTransport } from './transport'
 
-/** A step of the person's on one network's links. Radio takes the first three only once the person says yes in its own alert, the other two at once. */
+/** A step of the person's on one network's links. Radio takes the first three only once the person says yes in its own alert, the others at once. `to` is what the asked network's founder signed. */
 export type LinkStep = { kind: 'ask'; other: string } | { kind: 'agree'; computer: string; entry: string } | { kind: 'mark'; entry: string; scope: 'internal' | 'external' }
-  | { kind: 'decline'; computer: string; entry: string } | { kind: 'unlink'; entry: string }
-export function asksFirst(step: LinkStep): boolean { return step.kind !== 'decline' && step.kind !== 'unlink' }
+  | { kind: 'decline'; computer: string; entry: string } | { kind: 'cancel'; to: string } | { kind: 'unlink'; entry: string }
+export function asksFirst(step: LinkStep): boolean { return !['decline', 'cancel', 'unlink'].includes(step.kind) }
 
+const notLinked = "the network isn't linked with that one, and hasn't asked it"
 /** Radio only says that it asks. An answer without that is of a Radio that did it at once, so it is no answer here. */
 async function ask(transport: RadioTransport, op: string, request: Record<string, unknown>): Promise<void> {
   const { confirming } = await callRadio(transport, op, request)
@@ -16,13 +17,19 @@ export async function takeStep(transport: RadioTransport, network: string, step:
   if (step.kind === 'ask') return ask(transport, 'network_link_request', { network, other: step.other })
   if (step.kind === 'agree') return ask(transport, 'network_link_accept', { network, computer: step.computer, entry: step.entry })
   if (step.kind === 'mark') return ask(transport, 'network_link_mark', { network, entry: step.entry, scope: step.scope })
-  if (step.kind === 'decline') await callRadio(transport, 'network_link_decline', { network, computer: step.computer, entry: step.entry })
+  if (step.kind === 'cancel') {
+    // The same op ends the link once the other founder agreed, for everyone, so the ask has to wait still.
+    const { links, asks } = await readLinks(transport, network)
+    if (standing(step, links, asks) !== 'asked') throw new RadioError('network_link_unlink', 'refused', notLinked)
+    await callRadio(transport, 'network_link_unlink', { network, entry: step.to })
+  } else if (step.kind === 'decline') await callRadio(transport, 'network_link_decline', { network, computer: step.computer, entry: step.entry })
   else await callRadio(transport, 'network_link_unlink', { network, entry: step.entry })
 }
 
 /** The part of a network's links that a step changes, as a word to compare. It reads otherwise once the step was taken. */
 export function standing(step: LinkStep, links: NetworkLink[], asks: LinkAsk[]): string {
   if (step.kind === 'ask') return links.some(link => link.network === step.other && link.agreed) ? 'linked' : asks.some(item => item.own && item.network === step.other) ? 'asked' : 'apart'
+  if (step.kind === 'cancel') return asks.some(item => item.own && item.to === step.to) && !links.some(link => link.entry === step.to && link.agreed) ? 'asked' : 'gone'
   if (step.kind === 'agree') return asks.some(item => !item.own && item.computer === step.computer && item.entry === step.entry) ? 'asked' : 'gone'
   const at = [...asks.filter(item => !item.own), ...links].find(item => item.entry === step.entry)
   return at ? at.whyNot ?? 'fits' : 'gone'
@@ -40,13 +47,13 @@ export function linkable(network: Network, networks: Network[], links: NetworkLi
 
 const changed = () => 'One of the two networks changed meanwhile, or this no longer waits. Look at it again.'
 /** What a refusal means here, where it isn't what a refused post means. */
-const said = new Map<string, (network: string) => string>([
-  ["only the network's founder links it with another", network => `Only the founder of ${network} can do this, on the computer that started it.`],
+export const said = new Map<string, (network: string) => string>([
+  ["only the network's founder links it with another", network => `Only the founder of ${network} can do this, on the founder's own computer.`],
   ["that network didn't ask to link", changed],
-  ["the network isn't linked with that one, and hasn't asked it", changed],
+  [notLinked, changed],
   ['those networks are linked already', () => 'The two are linked already.'],
   ['an internal and an external network never link', () => 'You treat one of the two as internal and the other as external, and those never link.'],
-  ["this computer isn't in that network, so it has no mark for it", () => 'Say first whether the other network is internal or external.'],
+  ["this computer isn't in that network, so it has no mark for it", () => "Radio doesn't know how you treat the other network. Say first whether it is internal or external."],
   ['say whether the network this computer joined is internal or external first', () => 'You never said whether a network this computer joined is internal or external. Say that first.'],
   ['a shared computer never links networks', () => 'This is a shared computer, which never links networks.'],
   ['too many asks to link are open; at most 8', network => `${network} has 8 open asks to link, the most there may be. Cancel one first.`],

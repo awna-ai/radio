@@ -7,5 +7,5 @@ defineProps<{ state?: Readonly<StepState>; onClose: () => void }>()
 
 <template>
   <AskedNote v-if="state?.asked" :on-close="onClose" :unseen="!state.shows"><slot /></AskedNote>
-  <div v-if="state?.error" class="invalid-feedback d-block text-break" role="alert">{{ state.error }}</div>
+  <div v-if="state?.error" class="alert alert-danger alert-dismissible mt-2 mb-0 text-break" role="alert">{{ state.error }}<button type="button" class="btn-close" aria-label="Close" @click="onClose()" /></div>
 </template>

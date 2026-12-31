@@ -50,7 +50,7 @@ const entries = computed(() => {
             <ScopeBadge v-if="entry.scope" :scope="entry.scope" />
             <WorksTogether v-if="entry.worksTogether" />
             <span v-if="entry.linked" class="badge bg-indigo-lt"><IconLink class="icon me-1" />linked</span>
-            <span v-if="entry.asked" class="badge bg-yellow-lt">asks to link</span>
+            <span v-if="entry.asked" class="badge bg-yellow-lt">asked to link</span>
           </div>
         </div>
       </button>

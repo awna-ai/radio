@@ -1911,10 +1911,10 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   from before a scope or state changed is dropped. Why a link doesn't count is said in this screen's words, and one it doesn't know is never shown.
   **Links (N7, N15).** The view shows the asks to link that wait, and sends the five ops that change links only on a click. Asking, agreeing and marking a network this computer
   isn't in take the person's yes in Radio's own alert; the view takes an answer without `confirming` for a failure. Declining and unlinking happen at once; unlinking takes a
-  second click in the view. An ask's network goes by the name it gives itself, in quotes, with the start of its id and its founder's fingerprint, never by the name the person knows that id by, and
+  second click in the view. Taking back an ask is the same op as unlinking, so the view reads the links right before and stops when the ask was agreed to meanwhile; an agreement in the instant between the two is still undone. An ask's network goes by the name it gives itself, in quotes, with the start of its id and its founder's fingerprint, never by the name the person knows that id by, and
   agreeing names the exact `computer` and `entry` shown. The view offers a mark only for a network this computer isn't in, and says to compare the fingerprint first. **Gap:** an app that forwards
-  `network_link_decline` and `network_link_unlink` lets a script in its page drop the asks and end the links of a network this computer founded, unasked. It can link nothing by itself. The README says so.
-  While Radio asks, the links of that network are read at each poll. Radio tells no app of a Cancel, so the person can put the note away. Nothing tells the screen who founded a network, so every
+  `network_link_decline` and `network_link_unlink` lets a script in its page drop the asks and end the links of a network this computer founded, unasked. It can link nothing by itself, but it can make Radio ask about links and marks the person never chose, and fill the 16 places where such steps wait. The README says so.
+  While Radio asks, for ten minutes at most, the links of that network are read at each poll. Radio tells no app of a Cancel, so the person can put the note away. Nothing tells the screen who founded a network, so every
   member is offered the steps, and Radio refuses all but the founder. A shared room's box gives way to a sentence once `network_link_list` says its link doesn't count,
   read when the room opens and once a minute; when that can't be read the box stays, and Radio refuses the write.
   What the view says of assistants holds only as far as the app

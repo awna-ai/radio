@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import RadioScreen from '../src/RadioScreen.vue'
 import { radioTransport } from '../src/transport'
-import { fixtureTransport } from './fake-transport'
+import { fixture, fixtureTransport } from './fake-transport'
 
 const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
 const id = (letter: string) => letter.repeat(64)
@@ -87,7 +87,7 @@ it('says who may link a network when Radio refuses anybody else', async () => {
   await press(w, 'Link with another network…')
   await card(w).findAll('label.form-check')[0]!.get('input').setValue()
   await press(w, 'Ask to link')
-  expect(says(w)).toContain('Only the founder of studio can do this, on the computer that started it.')
+  expect(says(w)).toContain('Only the founder of studio can do this, on the founder\'s own computer.')
   expect(button(w, 'Ask to link')).toBeDefined()
 })
 
@@ -102,6 +102,18 @@ it.each([
   expect(says(w)).toContain(said)
   await press(w, 'Cancel the ask')
   expect(sent(fake, 'network_link_unlink')).toEqual([{ network: studio, entry: id('9') }])
+})
+
+it('never ends a link in place of an ask that was agreed to meanwhile', async () => {
+  const state = { links: [] as unknown[], asks: [outgoing({ delivered: true })] as unknown[] }
+  const fake = radio(state)
+  const w = await studioPage(fake)
+  // The other founder agreed, and the screen hasn't read it yet.
+  state.asks = []; state.links = [link({ entry: id('9'), network: library, name: 'library' })]
+  await press(w, 'Cancel the ask')
+  expect(sent(fake, 'network_link_unlink')).toEqual([])
+  expect(says(w)).toContain('linked')
+  expect(says(w)).not.toContain('Waiting for the founder')
 })
 
 it('asks again, which shows nowhere', async () => {
@@ -119,7 +131,7 @@ it('lets the founder agree to exactly the ask that is shown', async () => {
   const w = await studioPage(fake)
   expect(says(w)).toContain('“grove” (ffffffff) asks to link with studio.')
   expect(says(w)).toContain('7777777777777777')
-  expect(w.get('.network-list').text()).toContain('asks to link')
+  expect(w.get('.network-list').text()).toContain('asked to link')
   await press(w, 'Agree to link')
   expect(sent(fake, 'network_link_accept')).toEqual([{ network: studio, computer: id('5'), entry: id('e') }])
   expect(says(w)).toContain('Radio asks you about this in its own alert')
@@ -229,7 +241,7 @@ it('reads an ask it can’t make out as an error, never as no ask', async () => 
 const sharedRoom = { id: 'swap', home: 'm-1', title: 'Seed swap', created: 1, last_seq: 0, network: studio, scope: 'internal', shared_with: grove }
 async function rooms(answer: () => Record<string, unknown> | 'unreachable') {
   const fake = radio({}, { list_rooms: request => ({ ok: true, rooms: request?.networks ? [sharedRoom] : [] }), network_link_list: answer,
-    read: { ok: true, messages: [], room_scope: 'internal', room_shared_with: grove }, status: { ok: true, lines: [] }, outbox_list: { ok: true, held: [] } })
+    read: { ok: true, messages: [], room_network: studio, room_scope: 'internal', room_shared_with: grove }, status: { ok: true, lines: [] }, outbox_list: { ok: true, held: [] } })
   const w = mount(RadioScreen, { props: { words, tab: 'rooms' }, global: { provide: { [radioTransport.key as symbol]: fake } } })
   mounted.push(w); await flushPromises()
   const row = w.findAll('.list-group-item').find(item => item.text().includes('Seed swap'))
@@ -248,5 +260,122 @@ it('says that a shared room is read only once the link doesn’t count, and take
 it('keeps the box when the links can’t be read', async () => {
   const { w } = await rooms(() => 'unreachable')
   expect(plain(w.text())).not.toContain('The link between')
+  expect(w.find('textarea').exists()).toBe(true)
+})
+
+it('gives way to a sentence in a shared deliberation whose link doesn’t count', async () => {
+  const fake = radio({}, { list_rooms: request => ({ ok: true, rooms: request?.networks ? [{ ...sharedRoom, last_seq: 3 }] : [] }), network_link_list: { ok: true, network_links: [], network_link_asks: [] },
+    read: { ok: true, messages: [], room_network: studio, room_scope: 'internal', room_shared_with: grove }, outbox_list: { ok: true, held: [] }, deliberation_state: { ...fixture('47-deliberation_state'), room_network: studio } })
+  const w = mount(RadioScreen, { props: { words, tab: 'deliberations' }, global: { provide: { [radioTransport.key as symbol]: fake } } })
+  mounted.push(w); await flushPromises()
+  await w.get('.list-group-item').trigger('click'); await flushPromises(); await tick()
+  expect(plain(w.text())).toContain('so this room is read only here.')
+  expect(w.find('textarea').exists()).toBe(false)
+})
+
+it('clears an error once the links read otherwise, and lets the person close one', async () => {
+  const state = { asks: [] as unknown[] }
+  const w = await studioPage(radio(state, { network_link_request: 'unreachable' }))
+  await press(w, 'Link with another network…')
+  await card(w).findAll('label.form-check')[1]!.get('input').setValue()
+  await press(w, 'Ask to link')
+  expect(says(w)).toContain("Radio didn't answer")
+  // The person said yes in the alert that still showed.
+  state.asks = [outgoing()]
+  await tick(12)
+  expect(says(w)).toContain('Waiting for the founder of library')
+  expect(says(w)).not.toContain("Radio didn't answer")
+  await press(w, 'Ask again')
+  expect(says(w)).toContain("Radio didn't answer")
+  await card(w).get('[aria-label="Close"]').trigger('click')
+  expect(says(w)).not.toContain("Radio didn't answer")
+})
+
+it('goes back to reading once a minute when a question went unanswered for long', async () => {
+  const fake = radio({ asks: [incoming()] })
+  const w = await studioPage(fake)
+  await press(w, 'Agree to link')
+  await tick(121)
+  const before = sent(fake, 'network_link_list').filter(request => request?.network === studio).length
+  await tick(6)
+  expect(sent(fake, 'network_link_list').filter(request => request?.network === studio).length).toBeLessThanOrEqual(before + 1)
+})
+
+it('reads no faster for an ask made again, which shows nowhere', async () => {
+  const fake = radio({ asks: [outgoing()] })
+  const w = await studioPage(fake)
+  await press(w, 'Ask again')
+  const before = sent(fake, 'network_link_list').length
+  await tick(3)
+  expect(sent(fake, 'network_link_list')).toHaveLength(before)
+})
+
+it('keeps a step on one network off another with the same entry', async () => {
+  const both = { ok: true, network_links: [], network_link_asks: [incoming()] }
+  const w = await studioPage(radio({}, { network_link_list: both }))
+  await press(w, 'Agree to link')
+  await w.findAll('.network-list .list-group-item').find(item => item.text().includes('library'))!.trigger('click'); await flushPromises()
+  expect(says(w)).toContain('asks to link with library')
+  expect(says(w)).not.toContain('Radio asks you about this')
+})
+
+it('says of a network only asks from outside, and none from before its scope changed', async () => {
+  const w = await studioPage(radio({ asks: [outgoing()] }))
+  expect(w.get('.network-list').text()).not.toContain('asked to link')
+  let scope = 'internal', slow = false
+  const again = await studioPage(radio({}, { network_list: () => ({ ok: true, shared: false, networks: [network(home, 'home', 'personal'), network(studio, 'studio', scope)] }),
+    network_link_list: request => slow ? new Promise(() => {}) : { ok: true, network_links: [], network_link_asks: request?.network === studio ? [incoming()] : [] } }))
+  expect(says(again)).toContain('asks to link with')
+  scope = 'external'; slow = true
+  await tick()
+  expect(says(again)).not.toContain('asks to link with')
+})
+
+it('offers no mark for an ask from a network this computer is in, nor for a link that isn’t agreed', async () => {
+  const w = await studioPage(radio({ asks: [incoming({ network: library, why_not: 'no_mark' })], links: [link({ agreed: false, counts: false, why_not: 'no_mark' })] }))
+  expect(button(w, 'It is internal')).toBeUndefined()
+  await press(w, 'Unlink')
+  expect(says(w)).toContain('This takes back the yes of studio')
+  expect(button(w, 'Unlink for everyone')).toBeUndefined()
+})
+
+it('says of a link only what holds for the room that is open now', async () => {
+  let finish!: (answer: Record<string, unknown>) => void
+  const other = { ...sharedRoom, id: 'beds', title: 'Raised beds', network: library, shared_with: home }
+  const fake = radio({}, { list_rooms: request => ({ ok: true, rooms: request?.networks ? [sharedRoom, other] : [] }),
+    network_link_list: request => request?.network === studio ? new Promise(resolve => { finish = resolve }) : { ok: true, network_links: [link({ network: home })], network_link_asks: [] },
+    read: request => ({ ok: true, messages: [], room_network: request?.room === 'swap' ? studio : library, room_scope: 'internal', room_shared_with: request?.room === 'swap' ? grove : home }), status: { ok: true, status: [] }, outbox_list: { ok: true, held: [] } })
+  const w = mount(RadioScreen, { props: { words, tab: 'rooms' }, global: { provide: { [radioTransport.key as symbol]: fake } } })
+  mounted.push(w); await flushPromises()
+  const open = async (title: string) => { await w.findAll('.list-group-item').find(item => item.text().includes(title))!.trigger('click'); await flushPromises() }
+  await open('Seed swap'); await open('Raised beds')
+  finish({ ok: true, network_links: [], network_link_asks: [] }); await flushPromises()
+  expect(w.find('textarea').exists()).toBe(true)
+})
+
+it('still offers a network whose link the other founder ended', async () => {
+  const w = await studioPage(radio({ links: [link({ network: library, name: 'library', agreed: false, counts: false, why_not: 'not_agreed' })] }))
+  await press(w, 'Link with another network…')
+  expect(card(w).findAll('label.form-check').map(item => plain(item.text()))).toContain('library (internal)')
+})
+
+it('offers an external network the mark with which the two may link', async () => {
+  const w = await studioPage(radio({ asks: [incoming({ why_not: 'other_scope' })] }, {}, [network(home, 'home', 'personal'), network(studio, 'studio', 'external')]))
+  expect(button(w, 'It is external')).toBeDefined()
+  expect(button(w, 'It is internal')).toBeUndefined()
+})
+
+it('goes by the link with the room’s own other network, and by no answer of the room before', async () => {
+  const other = { ...sharedRoom, id: 'beds', title: 'Raised beds', network: library, shared_with: home }
+  const fake = radio({}, { list_rooms: request => ({ ok: true, rooms: request?.networks ? [sharedRoom, other] : [] }),
+    // Studio links with another network, and not with the one this room is shared with.
+    network_link_list: request => request?.network === studio ? { ok: true, network_links: [link({ network: library })], network_link_asks: [] } : new Promise(() => {}),
+    read: request => ({ ok: true, messages: [], room_network: request?.room === 'swap' ? studio : library, room_scope: 'internal', room_shared_with: request?.room === 'swap' ? grove : home }), status: { ok: true, status: [] }, outbox_list: { ok: true, held: [] } })
+  const w = mount(RadioScreen, { props: { words, tab: 'rooms' }, global: { provide: { [radioTransport.key as symbol]: fake } } })
+  mounted.push(w); await flushPromises()
+  const open = async (title: string) => { await w.findAll('.list-group-item').find(item => item.text().includes(title))!.trigger('click'); await flushPromises() }
+  await open('Seed swap')
+  expect(w.find('textarea').exists()).toBe(false)
+  await open('Raised beds')
   expect(w.find('textarea').exists()).toBe(true)
 })
