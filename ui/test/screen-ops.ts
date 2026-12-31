@@ -21,7 +21,9 @@ export function refusal(op: string, request: Record<string, unknown> = {}): stri
   const [networks, network] = ['networks', 'network'].map((field) => Object.hasOwn(request, field))
   if (op === 'quote_post') {
     if (!Object.hasOwn(request, 'from_network')) return 'quote_post without from_network'
-    if (Object.hasOwn(request, 'messages') === Object.hasOwn(request, 'result')) return 'quote_post without exactly one of messages and result'
+    const { messages, result } = request
+    const [some, whole] = [Array.isArray(messages) && messages.every(Number.isInteger), result === true]
+    if (some === whole || (whole ? messages : result) !== undefined) return 'quote_post without exactly one of messages and result'
   }
   return op === 'post' && networks !== network ? `post with ${networks ? 'networks' : 'network'} alone` : null
 }

@@ -1,5 +1,6 @@
 import { apart, groupRooms, local, networkLabel, roomScope, shared, type Network } from './networks'
 import { statusChange } from './people'
+import { inQuotes } from './quotes'
 import type { Message, Room, RoomAt } from './rooms'
 import { callRadio, RadioError, unreadableMessage, type RadioTransport } from './transport'
 
@@ -11,6 +12,12 @@ export interface Target extends Room { label: string }
 export const mostMessages = 50
 /** Radio takes no longer note, in characters. */
 export const longestNote = 200
+/** Most of a title that the list shows, so that a long one can't push its network out of view. */
+const longestTitle = 40
+function cut(title: string): string {
+  const letters = [...title]
+  return letters.length > longestTitle ? `${letters.slice(0, longestTitle - 1).join('')}…` : title
+}
 
 /** Whether Radio lets the person bring what a room holds into another. Their own rooms hold their own words. */
 export function quotable(room: Pick<Room, 'scope'>): boolean { return shared(room.scope) }
@@ -28,9 +35,9 @@ export function targets(from: RoomAt & Pick<Room, 'scope' | 'sharedWith'>, rooms
     return scope === 'personal' || (scope === 'internal' && outside)
   })
   return groupRooms(open, networks).flatMap(group => [...group.rooms].sort((a, b) => a.title.localeCompare(b.title) || (a.id < b.id ? -1 : 1)).map(room => {
-    const twin = group.rooms.some(other => other.id !== room.id && other.title === room.title)
+    const twin = group.rooms.some(other => other.id !== room.id && cut(other.title) === cut(room.title))
     const place = room.network === local ? 'This computer' : `${apart(networkLabel(room.network, networks))} (${room.scope})`
-    return { ...room, label: `${apart(room.title)}${twin ? ` (${room.id})` : ''} · ${place}` }
+    return { ...room, label: `${apart(inQuotes(cut(room.title)))}${twin ? ` (${room.id})` : ''} · ${place}` }
   }))
 }
 

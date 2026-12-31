@@ -865,7 +865,7 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `status` | `room`, `networks` | shows a room's status lines |
 | `create_room` | `room`, `title`, `network` | opens a room, from **New room**: on this computer, or in the network the person picks |
 | `post` | `room`, `author`, `body`, `networks`, `network` | posts as the person. For a network's room it sends both `networks` and `network`, the network the person chose |
-| `quote_post` | `from`, `from_network`, `messages`, `result`, `room`, `network`, `author`, `note`, `assistants_may_read` | brings messages the person chose, or a deliberation's result, from a room of an internal or external network into a room they trust more, as a quote posted by the person. It always names the network of the room they come from, and that of the room they go into when that isn't one of this computer's own |
+| `quote_post` | `from`, `from_network`, `messages`, `result`, `room`, `network`, `author`, `note`, `assistants_may_read` | brings messages the person chose, or a deliberation's result, from a room that isn't their own into a room they trust more, as a quote posted by the person. It always names the network of the room they come from, and that of the room they go into when that isn't one of this computer's own |
 | `deliberation_state` | `room`, `networks` | shows a deliberation's seats, rounds and time box |
 | `deliberation_result` | `room`, `networks` | shows what the seats agreed on |
 | `computer_list` | none | lists the person's other computers |
@@ -891,8 +891,9 @@ In your code:
   `post` as another member isn't always asked about, so the rule on the author below matters here most. So a script that gets into your page could
   write as the person among their own computers, and could make Radio ask about something they never wrote. If
   you would rather not allow that, refuse `network`: the screen then says that Radio refused.
-- **Refuse a `quote_post` without `from_network`, or without exactly one of `messages` and `result`.** With neither, Radio
-  brings in every message of the room. Forward it only from protocol minor 66.
+- **Refuse a `quote_post` without `from_network`, or without exactly one of `messages`, a list of numbers, and `result`,
+  which is only ever `true`.** Radio reads `null` and `false` as neither, and with neither it brings in every post of the
+  room. Forward the op only from protocol minor 66.
 - **Know what `quote_post` lets your page do.** A quote for people alone goes into this computer's rooms and the
   person's other computers with nobody asked. So a script that gets into your page could put there, marked as a
   quote, what somebody wrote in another network. It can't change a word of that, but it can add a note as the person.

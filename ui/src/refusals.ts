@@ -32,11 +32,18 @@ const saidOfQuote = new Map<string, string>([
   ["a quote comes only from a less trusted network's room", "Radio trusts that room no more than this one, so it brings nothing from here into it."],
   ['no such message', "One of these messages can't be read here any more. Choose again."],
   ['a moderator hid that message', 'A moderator hid one of these messages. Choose again.'],
+  ['the quote is too long; pick fewer messages', 'This is too long for one quote. Choose fewer messages.'],
   ['those messages are too far apart for one quote', 'These messages are too far apart for one quote. Bring them in as two.'],
   ['a moderator hid a turn of this deliberation', "A moderator hid a turn, so this result can't be brought in."],
   ["Radio did not number all of that deliberation's turns yet; pick its messages", "This began before Radio kept count of the turns, so its result can't be brought in."],
 ])
+/** The same of a deliberation's result, whose messages the person didn't choose. */
+const saidOfResult = new Map<string, string>([
+  ['no such message', "A seat's last turn can't be read here any more, so this result can't be brought in."],
+  ['a moderator hid that message', "A moderator hid a turn, so this result can't be brought in."],
+  ['those messages are too far apart for one quote', "The seats' last turns are too far apart for one quote, so this result can't be brought in."],
+  ['the quote is too long; pick fewer messages', 'This result is too long for one quote.'],
+])
 export function quoteRefusalWords(message: string, network: string, result: boolean): string {
-  if (message === 'the quote is too long; pick fewer messages') return result ? 'This result is too long for one quote.' : 'This is too long for one quote. Choose fewer messages.'
-  return saidOfQuote.get(message) ?? refusalWords(message, network)
+  return (result ? saidOfResult.get(message) : undefined) ?? saidOfQuote.get(message) ?? refusalWords(message, network)
 }

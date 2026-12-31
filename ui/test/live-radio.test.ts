@@ -25,6 +25,8 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
   const sent = new Set<string>()
   const transport: RadioTransport = {
     async call(op, request) {
+      // A quote with either of these would show Radio's own alert to whoever is at this computer.
+      if (op === 'quote_post' && (request?.network !== undefined || request?.assistants_may_read)) throw new Error('this quote would ask the person')
       const reason = refusal(op, request)
       if (reason === null) { sent.add(op); return radio.call(op, request) }
       refused.push(reason)
@@ -246,9 +248,8 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
       { kind: 'quote', author: { kind: 'human', name: 'sam' }, quote: { network: network.id, room: 'plot', left_out: 1, assistants_may_read: false, messages: [{ seq: 1, body: 'Who has a spare rake?' }, { seq: 3, body: 'There is one in the shed.' }] } },
       { kind: 'quote', quote: { room: 'paths', result: { outcome: 'agreed', answer: ['Gravel'] } } },
     ])
-    // Radio's own rule, which the list of rooms follows. It refuses before it would ask anybody.
-    const swap = (await app('list_rooms', { networks: true })).rooms.find((room: { id: string }) => room.id === 'swap')
-    await expect(bringIn(transport, { id: 'plot', network: network.id }, { messages: [1] }, { id: 'swap', network: swap.network }, 'sam', { note: '', assistantsMayRead: false }))
+    // Radio's own rule, which the list of rooms follows, asked with rooms that never make it ask the person.
+    await expect(bringIn(transport, { id: 'garden', network: 'local' }, { messages: [1] }, { id: 'porch', network: 'local' }, 'sam', { note: '', assistantsMayRead: false }))
       .rejects.toThrow("a quote comes only from a less trusted network's room")
   })
 

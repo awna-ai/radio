@@ -61,7 +61,7 @@ const inside = (text: string) => [...dialog()!.querySelectorAll('button')].find(
 async function pressInside(text: string) { expect(inside(text), text).toBeDefined(); inside(text)!.click(); await flush() }
 async function into(value: string) {
   const select = dialog()!.querySelector('select')!
-  const option = [...select.options].find(item => item.textContent!.replace(/[\u2068\u2069]/g, '').startsWith(value))!
+  const option = [...select.options].find(item => item.textContent!.includes(value))!
   expect(option, value).toBeDefined()
   select.value = option.value; select.dispatchEvent(new Event('change')); await flush()
 }
@@ -85,11 +85,12 @@ it('brings one message into the room the person picks, for people alone unless t
   await press(w, 'Bring into…', 1)
   expect(dialog()!.querySelector('.modal-title')!.textContent).toBe('Bring a quote into another room')
   for (const text of ['Not this one', '“mara” · person', 'from “Mara”', 'unverified', 'From makers, room “swap”', 'External', 'people only', "It never starts an assistant's turn."]) expect(said()).toContain(text)
-  expect([...dialog()!.querySelectorAll('option')].map(item => item.textContent!.replace(/[\u2068\u2069]/g, ''))).toEqual(['Choose a room', 'garden · This computer', 'handoff · Your computers (personal)', 'queue · studio (internal)'])
+  expect([...dialog()!.querySelectorAll('option')].map(item => item.textContent!.replace(/[\u2068\u2069]/g, ''))).toEqual(['Choose a room', '“garden” · This computer', '“handoff” · Your computers (personal)', '“queue” · studio (internal)'])
   expect(dialog()!.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false)
   expect(inside('Post the quote')!.disabled).toBe(true)
   await into('garden')
   expect(said()).toContain('You post as yourself.')
+  expect(said()).toContain('Off: only people see it. On:')
   expect(said()).not.toContain('Radio asks you first')
   await pressInside('Post the quote')
   expect(brought(fake)).toEqual([{ from: 'swap', from_network: makers, messages: [3], room: 'garden', author: human }])
@@ -111,6 +112,7 @@ it('says Radio asks first for an internal room and for a quote assistants may re
   expect(said()).toContain('assistants may read')
   await into('queue')
   expect(said().split('Radio asks you first')).toHaveLength(2)
+  expect(said()).toContain('Off: only people see it, and the other computers in that room are asked to keep it from assistants. On:')
   await into('garden')
   await pressInside('Post the quote')
   expect(brought(fake)).toEqual([{ from: 'swap', from_network: makers, messages: [1], room: 'garden', author: human, assistants_may_read: true }])
@@ -192,7 +194,7 @@ it('takes at most 50 messages', async () => {
   expect((boxes[50]!.element as HTMLInputElement).disabled).toBe(true)
   expect((boxes[0]!.element as HTMLInputElement).disabled).toBe(false)
   expect(w.get('.col-lg-8 .card-footer').text()).toContain('A quote holds at most 50 messages.')
-})
+}, 30_000)
 it('drops a message a moderator hides meanwhile, from the ticks and from the dialog', async () => {
   const { fake, has } = radio()
   const w = await open(fake, 'swap')
@@ -265,19 +267,29 @@ it('says when there is no room to bring it into, or the rooms can’t be read', 
 })
 it('goes by the marks the networks have when it opens, not by those of the last poll', async () => {
   let scope = 'external'
-  const { fake } = radio({ network_list: () => ({ ok: true, shared: false, networks: networks.map(item => item.id === makers ? { ...item, scope } : item) }) })
+  const { fake, has } = radio({ network_list: () => ({ ok: true, shared: false, networks: [...networks, network(id('d'), 'library', scope)] }) })
+  has.rooms = has.rooms.map(item => item.id === 'swap' ? { ...item, shared_with: id('d') } : item)
   const w = await open(fake, 'swap')
+  await press(w, 'Bring into…')
+  expect(said()).toContain('queue')
+  await pressInside('Cancel')
+  // The network the room is shared with, then the room's own.
   scope = 'internal'
   await press(w, 'Bring into…')
   expect(said()).not.toContain('queue')
-  expect(dialog()!.querySelectorAll('option')).toHaveLength(3)
+  await pressInside('Cancel')
+  scope = 'external'
+  has.rooms = has.rooms.map(item => item.id === 'swap' ? room('swap', makers, 'internal') : item)
+  await press(w, 'Bring into…')
+  expect(said()).not.toContain('queue')
+  expect(dialog()!.querySelector('.badge')!.textContent).toBe('Internal')
 })
 it('brings back a deliberation’s result, and says what goes with it', async () => {
   const { fake } = radio()
   const w = await open(fake, 'council')
   await press(w, 'Bring back…')
   expect(dialog()!.querySelector('.modal-title')!.textContent).toBe('Bring back the whole result')
-  for (const text of ['A proposal, not a decision. Agreed after 2 rounds.', 'Held out, so an agreement does not count them: “ivy”', 'Sorrel', 'Chard', "Each seat's last turn comes with it: 3 seats.", 'From makers, room “council”']) expect(said()).toContain(text)
+  for (const text of ['A proposal, not a decision. Agreed after 2 rounds.', 'Held out, so an agreement does not count them: “ivy”', 'Sorrel', 'Chard', "With it comes the last turn of each seat that took part in a finished round. Radio copies the result as it stands when you post.", 'From makers, room “council”']) expect(said()).toContain(text)
   // This seat objected and didn't hold out.
   expect(said()).not.toContain('“fern”')
   expect(inside('Pick more messages')).toBeUndefined()

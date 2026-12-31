@@ -41,9 +41,15 @@ it('offers no room others may be in through a link the person trusts less, nor o
 it('names each room with its network, and its id too where two have one title', () => {
   const list = [room('b', 'local', 'local', { title: 'Plans' }), room('a', 'local', 'local', { title: 'Bees' }), room('c', home, 'personal', { title: 'Plans' }), room('d', studio, 'internal', { title: 'Plans' }), room('e', studio, 'internal', { title: 'Plans' })]
   expect(targets(rooms[3]!, list, networks).map(item => item.label.replace(/[\u2068\u2069]/g, ''))).toEqual([
-    'Bees · This computer', 'Plans · This computer', 'Plans · Your computers (personal)', 'Plans (d) · studio (internal)', 'Plans (e) · studio (internal)',
+    '“Bees” · This computer', '“Plans” · This computer', '“Plans” · Your computers (personal)', '“Plans” (d) · studio (internal)', '“Plans” (e) · studio (internal)',
   ])
-  expect(targets(rooms[3]!, list, networks)[3]!.label).toBe('\u2068Plans\u2069 (d) · \u2068studio\u2069 (internal)')
+  expect(targets(rooms[3]!, list, networks)[3]!.label).toContain('· \u2068studio\u2069 (internal)')
+})
+it('cuts a long title, so that it can’t push the network out of view, and tells two apart that then read the same', () => {
+  const long = 'Porch · This computer and all that is said there'
+  const label = (list: Room[]) => targets(rooms[3]!, list, networks).map(item => item.label.replace(/[\u2068\u2069]/g, ''))
+  expect(label([room('d', studio, 'internal', { title: long })])).toEqual(['“Porch · This computer and all that is s…” · studio (internal)'])
+  expect(label([room('d', studio, 'internal', { title: long }), room('e', studio, 'internal', { title: `${long}!` })])).toEqual(['d', 'e'].map(id => `“Porch · This computer and all that is s…” (${id}) · studio (internal)`))
 })
 it('counts what is left out as Radio does: all between but status changes', () => {
   const all = [message(1), message(2, { kind: 'status_set' }), message(3), message(4, { hidden: true }), message(7), message(8)]

@@ -80,5 +80,5 @@ const bringing = ref(false)
     </div>
     <div class="col-12 col-lg-4"><Seats :panel="panel" :now="now" /><Result :panel="panel" :result="result" :quotable="quotable(place)" @bring="bringing = true" /></div>
   </div>
-  <BringIn v-if="bringing && panel" :from="{ id: room, title, ...place }" :networks="networks" :now="now" :result="{ result, seats: panel.seats.length }" @closed="bringing = false" />
+  <BringIn v-if="bringing && panel" :from="{ id: room, title, ...place }" :networks="networks" :now="now" :result="{ result }" @closed="bringing = false" />
 </template>

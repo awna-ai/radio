@@ -41,7 +41,12 @@ const saidOfQuote = {
   'too many quotes': 'Radio refused it: too many quotes',
 }
 it.each(Object.entries(saidOfQuote))('says “%s” of a quote in plain words', (message, words) => { expect(quoteRefusalWords(message, 'makers', false)).toBe(words) })
-it('does not tell the person to choose fewer messages of a result', () => { expect(quoteRefusalWords('the quote is too long; pick fewer messages', 'makers', true)).toBe('This result is too long for one quote.') })
+it.each([
+  ['the quote is too long; pick fewer messages', 'This result is too long for one quote.'],
+  ['those messages are too far apart for one quote', "The seats' last turns are too far apart for one quote, so this result can't be brought in."],
+  ['no such message', "A seat's last turn can't be read here any more, so this result can't be brought in."],
+  ['a moderator hid that message', "A moderator hid a turn, so this result can't be brought in."],
+])('says “%s” of a result without a word about choosing messages', (message, words) => { expect(quoteRefusalWords(message, 'makers', true)).toBe(words) })
 it('knows each refusal by the words Radio has for it', () => {
   const daemon = ['radio/src/server.rs', 'radio/src/server/quotes.rs', 'radio/src/deliberation.rs', 'radio-rooms/src/store.rs', 'radio-rooms/src/outbox.rs']
     .map(file => readFileSync(join(process.cwd(), '../crates', file), 'utf8')).join('\n')

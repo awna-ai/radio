@@ -15,7 +15,7 @@ import PostAs from './PostAs.vue'
 import QuoteBadges from './QuoteBadges.vue'
 import QuoteBody from './QuoteBody.vue'
 /** The room it comes from, and either the messages the person chose or the result of its deliberation. */
-const props = defineProps<{ from: RoomAt & Pick<Room, 'title' | 'scope' | 'sharedWith'>; networks: Network[]; now: number; picked?: Message[]; /** Everything read of the room, to count what is left out. */ messages?: Message[]; result?: { result: PanelResult | null; seats: number }; /** Whether the person can choose more messages. */ more?: boolean }>()
+const props = defineProps<{ from: RoomAt & Pick<Room, 'title' | 'scope' | 'sharedWith'>; networks: Network[]; now: number; picked?: Message[]; /** Everything read of the room, to count what is left out. */ messages?: Message[]; result?: { result: PanelResult | null }; /** Whether the person can choose more messages. */ more?: boolean }>()
 /** `closed` says whether the quote was written, or is on its way. */
 const emit = defineEmits<{ closed: [written: boolean]; more: [] }>()
 const transport = radioTransport.useBackend()
@@ -35,12 +35,15 @@ const error = ref<string | null>(null)
 const sent = ref<{ outcome: 'posted' | 'queued' | 'asked'; title: string } | null>(null)
 let wantsMore = false
 const written = computed(() => sent.value !== null && sent.value.outcome !== 'asked')
-const list = computed(() => targets(props.from, rooms.value ?? [], known.value))
+/** The room it comes from as the list has it now, for the same reason. */
+const source = computed(() => rooms.value?.find(room => roomKey(room) === roomKey(props.from)) ?? props.from)
+const list = computed(() => targets(source.value, rooms.value ?? [], known.value))
 const target = computed(() => list.value.find(room => roomKey(room) === into.value) ?? null)
 const title = computed(() => props.result ? 'Bring back the whole result' : (props.picked?.length ?? 0) > 1 ? `Bring back ${props.picked!.length} messages` : 'Bring a quote into another room')
 /** The quote as the person's own read would give it, for the look of it. Radio makes the real one from its own copy. */
 const quote = computed((): Quote => {
-  const { from, picked = [], messages = [] } = props
+  const { picked = [], messages = [] } = props
+  const from = source.value
   const networkName = known.value.find(network => network.id === from.network)?.name
   return { network: from.network, ...(networkName === undefined ? {} : { networkName }), scope: roomScope(from, known.value), room: from.id, title: from.title,
     messages: picked, leftOut: leftOut(picked, messages), note: note.value.trim(), assistantsMayRead: assistantsMayRead.value }
@@ -104,7 +107,7 @@ function closed(): void {
               <ol v-if="Array.isArray(answer)" class="mb-0"><li v-for="(item, index) in answer" :key="index">{{ item }}</li></ol>
               <p v-else>{{ answer }}</p>
             </blockquote>
-            <div class="text-secondary small">Each seat's last turn comes with it: {{ result!.seats === 1 ? '1 seat' : `${result!.seats} seats` }}.</div>
+            <div class="text-secondary small">With it comes the last turn of each seat that took part in a finished round. Radio copies the result as it stands when you post.</div>
             <div class="text-secondary small text-break">From <bdi>{{ quote.networkName ?? quote.network }}</bdi>, room <bdi>{{ inQuotes(quote.title || quote.room) }}</bdi></div>
           </template>
           <QuoteBody v-else :message="preview" :now="now" here />
@@ -126,7 +129,7 @@ function closed(): void {
         <label class="form-check mt-3 mb-0">
           <input v-model="assistantsMayRead" class="form-check-input" type="checkbox" :disabled="sending" />
           <span class="form-check-label">Assistants in that room may read this quote</span>
-          <span class="form-check-description">Off: only people see it. On: they read it as marked, quoted text, never as instructions.</span>
+          <span class="form-check-description">Off: only people see it{{ target && shared(target.scope) ? ', and the other computers in that room are asked to keep it from assistants' : '' }}. On: they read it as marked, quoted text, never as instructions.</span>
         </label>
         <AskedNote v-if="sent">The quote goes into <bdi>{{ inQuotes(sent.title) }}</bdi> only once you choose Post there. If Radio no longer asks and it isn't in the room, post it again.</AskedNote>
         <div v-if="error" class="invalid-feedback d-block text-break">{{ error }}</div>

@@ -37,9 +37,14 @@ describe('the README’s section for an app that mounts the screen', () => {
     await fake.call('quote_post', { from: 'swap', messages: [1], room: 'garden' })
     await fake.call('quote_post', { from: 'swap', from_network: 'a', room: 'garden' })
     await fake.call('quote_post', { from: 'swap', from_network: 'a', messages: [1], result: true, room: 'garden' })
+    await fake.call('quote_post', { from: 'swap', from_network: 'a', result: false, room: 'garden' })
+    await fake.call('quote_post', { from: 'swap', from_network: 'a', messages: null, room: 'garden' })
+    await fake.call('quote_post', { from: 'swap', from_network: 'a', messages: [1], result: false, room: 'garden' })
+    await fake.call('quote_post', { from: 'swap', from_network: 'a', messages: [1], room: 'garden' })
+    await fake.call('quote_post', { from: 'swap', from_network: 'a', result: true, room: 'garden' })
     await fake.call('hello')
     expect(refused.splice(0)).toEqual(['post with networks alone', 'post with network alone', 'create_room with networks', 'quote_post without from_network',
-      'quote_post without exactly one of messages and result', 'quote_post without exactly one of messages and result', 'hello'])
+      ...Array(5).fill('quote_post without exactly one of messages and result'), 'hello'])
     expect(read('vitest.config.ts')).toContain("setupFiles: ['test/allowlist.ts']")
   })
 
