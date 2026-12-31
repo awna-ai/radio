@@ -1865,7 +1865,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   for a network's room, the `network` of the one it goes to, so a room that took either id is neither read nor written. It sends numbers and
   never a word but the person's note, as `human`, on Post the quote. It starts with no room chosen and *Assistants in that room may read this quote* off, each time. The rooms it offers follow
   Radio's rule (a less trusted source only, an internal network's room for what is external alone), as Radio lists rooms and networks when it opens. A network that a room
-  is shared with and this computer isn't in counts as unknown, whatever the person marked it, so the screen can offer fewer rooms than Radio takes, never more; Radio
+  is shared with and this computer isn't in, or is no longer in, counts as unknown, whatever the person marked it, so the screen can offer fewer rooms than Radio takes. Radio
   checks the rule again. A result is copied as it stands when the person posts, which the dialog says: one that changed since the last poll goes in as it is by then. A quote Radio asks about first isn't called posted: the screen says that Radio asks, and can't tell a Cancel. It shows a `human` author
   as the person only under the host's name for the person. It keeps a per-room seen number in the
   webview's `localStorage` (room ids, with the network's id for a network's room, and numbers only, at most 1,000). Its New room form sends `create_room`

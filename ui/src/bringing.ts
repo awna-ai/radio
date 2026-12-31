@@ -26,18 +26,20 @@ export function canPick(message: Message): boolean { return message.kind === 'po
 
 /** The rooms a quote from this one may go into, the most trusted first: the person's own, and an internal network's only for what is external alone. */
 export function targets(from: RoomAt & Pick<Room, 'scope' | 'sharedWith'>, rooms: Room[], networks: Network[]): Target[] {
-  const scopeOf = (id: string) => networks.find(network => network.id === id)?.scope
+  // Radio may go by another mark for a network this computer is no longer in, and lists none.
+  const joined = networks.filter(network => network.state === 'member')
+  const scopeOf = (id: string) => joined.find(network => network.id === id)?.scope
   const outside = from.scope === 'external' && (from.sharedWith === undefined || scopeOf(from.sharedWith) === 'external')
   const open = rooms.filter(room => {
     if (room.network === local) return true
-    if (networks.find(network => network.id === room.network)?.state !== 'member') return false
-    const scope = roomScope(room, networks)
+    if (scopeOf(room.network) === undefined) return false
+    const scope = roomScope(room, joined)
     return scope === 'personal' || (scope === 'internal' && outside)
   })
   return groupRooms(open, networks).flatMap(group => [...group.rooms].sort((a, b) => a.title.localeCompare(b.title) || (a.id < b.id ? -1 : 1)).map(room => {
     const twin = group.rooms.some(other => other.id !== room.id && cut(other.title) === cut(room.title))
     const place = room.network === local ? 'This computer' : `${apart(networkLabel(room.network, networks))} (${room.scope})`
-    return { ...room, label: `${apart(inQuotes(cut(room.title)))}${twin ? ` (${room.id})` : ''} · ${place}` }
+    return { ...room, label: `${apart(inQuotes(cut(room.title)))} · ${place}${twin ? ` · ${room.id}` : ''}` }
   }))
 }
 

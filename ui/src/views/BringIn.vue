@@ -59,8 +59,9 @@ onMounted(async () => {
   try {
     const read = await readListed(transport)
     if (read.networks) known.value = read.networks
-    rooms.value = read.rooms
+    rooms.value = read.networks ? read.rooms : read.rooms.filter(room => room.network === local)
     if (read.failed !== null) readError.value = `Your networks' rooms can't be read now: ${read.failed}`
+    else if (!read.networks) readError.value = "Your networks can't be read now, so only this computer's rooms are here."
   } catch (reason) { rooms.value = []; readError.value = `Your rooms can't be read now: ${(reason as Error).message}` }
 })
 async function send(): Promise<void> {
@@ -107,7 +108,7 @@ function closed(): void {
               <ol v-if="Array.isArray(answer)" class="mb-0"><li v-for="(item, index) in answer" :key="index">{{ item }}</li></ol>
               <p v-else>{{ answer }}</p>
             </blockquote>
-            <div class="text-secondary small">With it comes the last turn of each seat that took part in a finished round. Radio copies the result as it stands when you post.</div>
+            <div class="text-secondary small">With it comes each seat's last turn in a finished round. Radio copies the result as it stands when you post.</div>
             <div class="text-secondary small text-break">From <bdi>{{ quote.networkName ?? quote.network }}</bdi>, room <bdi>{{ inQuotes(quote.title || quote.room) }}</bdi></div>
           </template>
           <QuoteBody v-else :message="preview" :now="now" here />
@@ -116,8 +117,8 @@ function closed(): void {
       <button v-if="more" type="button" class="btn btn-sm btn-ghost-secondary ms-n2 mb-3" :disabled="sending" @click="pickMore">Pick more messages</button>
       <div v-if="readError !== null" class="alert alert-danger" role="alert">{{ readError }}</div>
       <p v-if="rooms === null" class="text-secondary">Loading your rooms…</p>
-      <p v-else-if="!list.length" class="text-secondary">You have no room that takes it. Open one on this computer first.</p>
-      <template v-else>
+      <p v-else-if="!list.length && readError === null" class="text-secondary">You have no room that takes it. Open one on this computer first.</p>
+      <template v-else-if="list.length">
         <label class="form-label" :for="intoId">Into</label>
         <select :id="intoId" v-model="into" class="form-select" :disabled="sending">
           <option value="" disabled>Choose a room</option>

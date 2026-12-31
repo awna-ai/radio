@@ -256,6 +256,7 @@ it('says when there is no room to bring it into, or the rooms can’t be read', 
   let w = await open(none.fake, 'swap')
   await press(w, 'Bring into…')
   expect(said()).toContain('You have no room that takes it. Open one on this computer first.')
+  expect(dialog()!.querySelector('.alert-danger')).toBeNull()
   await pressInside('Cancel')
   let fail = false
   const { fake, has } = radio({ list_rooms: request => fail && request?.networks ? { ok: false, error: 'busy' } : { ok: true, rooms: request?.networks ? has.rooms : has.rooms.filter(item => item.network === 'local') } })
@@ -264,6 +265,21 @@ it('says when there is no room to bring it into, or the rooms can’t be read', 
   await press(w, 'Bring into…')
   expect(said()).toContain("Your networks' rooms can't be read now: busy")
   expect([...dialog()!.querySelectorAll('option')]).toHaveLength(2)
+  await pressInside('Cancel')
+  has.rooms = has.rooms.filter(item => item.network !== 'local')
+  await press(w, 'Bring into…')
+  expect(said()).toContain("Your networks' rooms can't be read now: busy")
+  expect(said()).not.toContain('You have no room that takes it')
+})
+it('offers only this computer’s rooms while the networks’ marks can’t be read', async () => {
+  let fail = false
+  const { fake } = radio({ network_list: () => fail ? { ok: false, error: 'busy' } : { ok: true, shared: false, networks } })
+  const w = await open(fake, 'swap')
+  fail = true
+  await press(w, 'Bring into…')
+  expect(said()).toContain("Your networks can't be read now, so only this computer's rooms are here.")
+  expect([...dialog()!.querySelectorAll('option')].map(item => item.textContent)).toEqual(['Choose a room', '“garden” · This computer'].map(text => expect.stringContaining(text.slice(0, 5))))
+  expect(said()).toContain('From makers, room “swap”')
 })
 it('goes by the marks the networks have when it opens, not by those of the last poll', async () => {
   let scope = 'external'
@@ -289,7 +305,7 @@ it('brings back a deliberation’s result, and says what goes with it', async ()
   const w = await open(fake, 'council')
   await press(w, 'Bring back…')
   expect(dialog()!.querySelector('.modal-title')!.textContent).toBe('Bring back the whole result')
-  for (const text of ['A proposal, not a decision. Agreed after 2 rounds.', 'Held out, so an agreement does not count them: “ivy”', 'Sorrel', 'Chard', "With it comes the last turn of each seat that took part in a finished round. Radio copies the result as it stands when you post.", 'From makers, room “council”']) expect(said()).toContain(text)
+  for (const text of ['A proposal, not a decision. Agreed after 2 rounds.', 'Held out, so an agreement does not count them: “ivy”', 'Sorrel', 'Chard', "With it comes each seat's last turn in a finished round. Radio copies the result as it stands when you post.", 'From makers, room “council”']) expect(said()).toContain(text)
   // This seat objected and didn't hold out.
   expect(said()).not.toContain('“fern”')
   expect(inside('Pick more messages')).toBeUndefined()
