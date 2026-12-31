@@ -1,7 +1,9 @@
 use crate::{
     admit::Standing,
     code::{Hints, JoinCode, NetworkCode, NetworkHints},
-    computer_record::{self, APPS_MAX, ComputerBody, ComputerRecord, ROLES_MAX, SECTION_MAX},
+    computer_record::{
+        self, APPS_MAX, ComputerBody, ComputerRecord, ROLES_MAX, SECTION_MAX, SHARED_ROLE,
+    },
     endpoint,
     fleet::{self, FleetRecord},
     key,
@@ -2532,24 +2534,16 @@ impl FleetDb {
             if roles.len() > ROLES_MAX {
                 return Err("too many roles");
             }
+            if roles.iter().any(|role| role == SHARED_ROLE) {
+                return Err("that role is Radio's own");
+            }
         }
         if !wire::member_name(own_name) {
             return Err("not a computer name");
         }
         let own = node.public().to_string();
         let stored = load_computer_record(&tx, &own)?;
-        let mut body = stored
-            .as_ref()
-            .map(|record| record.body.clone())
-            .unwrap_or(ComputerBody {
-                fleet: fleet.body.id,
-                key: own,
-                version: 0,
-                name: String::new(),
-                roles: vec![],
-                addrs: vec![],
-                apps: BTreeMap::new(),
-            });
+        let mut body = own_body(stored.as_ref(), fleet.body.id, own);
         body.name = if network_store(&tx)? {
             wire::short_name(&body.key)
         } else {
@@ -2576,16 +2570,59 @@ impl FleetDb {
         {
             return Ok(stored.clone());
         }
-        body.version = body
-            .version
-            .saturating_add(1)
-            .max((now * 1000.0).floor() as u64)
-            .max(1);
-        let record = computer_record::sign(body, node);
-        record.verify()?;
-        store_computer_record(&tx, &record)?;
+        let record = sign_newer(&tx, body, node, now)?;
         tx.commit().map_err(|_| WRITE)?;
         Ok(record)
+    }
+
+    /// Says in this computer's own record of a personal network that it is a shared one, unless that
+    /// says so already. The new record, to hand on.
+    pub fn sign_shared(
+        &mut self,
+        node: &iroh::SecretKey,
+        own_name: &str,
+        now: f64,
+    ) -> Result<Option<ComputerRecord>, &'static str> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| WRITE)?;
+        let Some(fleet) = load_fleet(&tx)? else {
+            return Ok(None);
+        };
+        // Another network's members are not told what kind of computer this is.
+        if network_store(&tx)? {
+            return Ok(None);
+        }
+        let own = node.public().to_string();
+        let stored = load_computer_record(&tx, &own)?;
+        let mut body = own_body(stored.as_ref(), fleet.body.id, own);
+        let Err(at) = body
+            .roles
+            .binary_search_by(|role| role.as_str().cmp(SHARED_ROLE))
+        else {
+            return Ok(None);
+        };
+        body.roles.insert(at, SHARED_ROLE.into());
+        body.name = own_name.into();
+        let record = sign_newer(&tx, body, node, now)?;
+        tx.commit().map_err(|_| WRITE)?;
+        Ok(Some(record))
+    }
+
+    /// The accepted computers whose own records say that they are shared ones.
+    pub fn shared_computers(&self) -> Result<HashSet<String>, &'static str> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT held.key FROM computer_records AS held
+                 JOIN computers ON computers.key = held.key AND computers.state = 'accepted'
+                 WHERE EXISTS (SELECT 1 FROM json_each(held.record, '$.body.roles') WHERE value = ?1)",
+            )
+            .map_err(|_| READ)?;
+        stmt.query_map([SHARED_ROLE], |row| row.get(0))
+            .and_then(|rows| rows.collect::<rusqlite::Result<_>>())
+            .map_err(|_| READ)
     }
 
     pub fn computer_record(
@@ -3956,6 +3993,40 @@ fn store_work_together(conn: &Connection, record: &WorkTogetherRecord) -> Result
         params![record.body.key, i64::try_from(record.body.version).map_err(|_| WRITE)?, serde_json::to_string(record).map_err(|_| WRITE)?],
     ).map_err(|_| WRITE)?;
     Ok(())
+}
+
+/// What this computer's own record says so far, to be changed and signed again.
+fn own_body(stored: Option<&ComputerRecord>, fleet: String, own: String) -> ComputerBody {
+    stored.map_or_else(
+        || ComputerBody {
+            fleet,
+            key: own,
+            version: 0,
+            name: String::new(),
+            roles: vec![],
+            addrs: vec![],
+            apps: BTreeMap::new(),
+        },
+        |record| record.body.clone(),
+    )
+}
+
+/// Signs and stores this computer's own record under a version newer than the one `body` has.
+fn sign_newer(
+    conn: &Connection,
+    mut body: ComputerBody,
+    node: &iroh::SecretKey,
+    now: f64,
+) -> Result<ComputerRecord, &'static str> {
+    body.version = body
+        .version
+        .saturating_add(1)
+        .max((now * 1000.0).floor() as u64)
+        .max(1);
+    let record = computer_record::sign(body, node);
+    record.verify()?;
+    store_computer_record(conn, &record)?;
+    Ok(record)
 }
 
 fn load_computer_record(

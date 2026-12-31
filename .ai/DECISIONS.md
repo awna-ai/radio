@@ -2,6 +2,18 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-31: D94. A shared computer says so in its own record
+
+The person's other computers couldn't tell which of them is a shared one, with nobody at it, so a list showed it like any other. Only
+that computer knows its mark, so it has to say so, and to computers that are off when it joins too.
+
+- **It goes in the record each computer signs of itself (D20)**, as one role, `radio-shared-computer`. The catch-up and the join answer already carry that record, so there is no new request, no link minor and no store version, and a Radio that doesn't know the role keeps the record and passes it on. A new field in the record would have been refused whole by every older Radio, addresses and all. The hello says it to one computer at a time, and only while both are on.
+- **Radio signs it, not an app.** A shared computer takes no `resign`, so before this it had no record. It signs one when it joins a personal network, or when its Radio starts in one it is in already, once, with no addresses, since its join gave those. It hands it to the computer that let it in; the others get it in their catch-up. `resign` refuses the role on any other computer, so roles still mean nothing to Radio but for this one (amends D20).
+- **It is a hint, never a control.** The signature says whose word it is, not that it is true: one of the person's own computers can claim it falsely or leave it out, and gets or loses a badge. No check reads it. What a shared computer may not do is settled on that computer, by its own mark (N8). So a home still sends a room that was shared with a linked network to a shared computer somebody invites.
+- **Only an accepted computer is marked.** One that waits, or that the person blocked, gets nothing next to its name by its own word while they decide.
+- **Silence stays silence.** `shared` is `true` or absent, never `false`, because an older Radio says nothing.
+- **Personal networks only.** The owner of each personal network a shared computer is in sees the mark there. The members of other networks are not told.
+
 ## 2026-12-30: D93. The two sides of a shared room don't compare its secret
 
 Participants of a room compare its secret (D50), each over its own network's link. In a room shared with a linked network each side therefore compares only
@@ -1158,7 +1170,7 @@ package in the fuzz lockfile that has not passed an intake.
 ## 2026-11-13: D20. Each computer signs its own record, and apps' sections ride in it unread
 
 Each computer in a fleet keeps one record about itself: its name, its link id, its roles (at most 8
-names Radio gives no meaning), the addresses it can be reached at, and one section per app (at most
+names Radio gives no meaning, but for its own one, D94), the addresses it can be reached at, and one section per app (at most
 8, each a string of up to 4 KiB). Only that computer's key signs it, so no other computer can change
 what it says about itself. Radio checks the signature and carries an app's section without reading
 it: the app on the other computer parses it. Sections are not secret, since every computer in the

@@ -35,7 +35,7 @@ fn network_join_round_trips_optional_personal_port() {
 
 #[test]
 fn later_personal_port_is_minor_32() {
-    assert_eq!(radio_client::PROTOCOL_MINOR, 81);
+    assert_eq!(radio_client::PROTOCOL_MINOR, 82);
 }
 
 #[test]
@@ -47,6 +47,18 @@ fn network_join_carries_a_name_only_when_one_is_given() {
     value["name"] = json!("Lee Park");
     let request: Request = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(request).unwrap(), value);
+}
+
+#[test]
+fn a_computer_carries_its_own_word_that_it_is_a_shared_one() {
+    let mut value = json!({"id":"ab","state":"accepted","trusted":false,"last_seen":null});
+    let silent: radio_client::Computer = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(silent.shared, None);
+    assert_eq!(serde_json::to_value(silent).unwrap(), value);
+    value["shared"] = json!(true);
+    let one: radio_client::Computer = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(one.shared, Some(true));
+    assert_eq!(serde_json::to_value(one).unwrap(), value);
 }
 
 #[test]

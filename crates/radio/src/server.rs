@@ -2171,14 +2171,18 @@ impl Server {
                 response.removed = Some(self.fleet_db()?.revoke_code(&id, now)?);
             }
             Request::ComputerList {} => {
-                let rows = {
+                let (rows, shared) = {
                     let db = self.fleet_db()?;
                     db.fleet()?.ok_or("not in a fleet")?;
-                    db.computers()?
+                    (db.computers()?, db.shared_computers()?)
                 };
                 response.computers = Some(
                     rows.into_iter()
-                        .map(|row| listed_computer(row, self.link.as_ref(), now as u64))
+                        .map(|row| {
+                            let mut one = listed_computer(row, self.link.as_ref(), now as u64);
+                            one.shared = shared.contains(&one.id).then_some(true);
+                            one
+                        })
                         .collect(),
                 );
             }
@@ -5035,6 +5039,7 @@ fn computer(row: radio_link::fleet_db::Computer) -> Computer {
         trusted: row.trusted,
         last_seen: row.last_seen,
         participant: None,
+        shared: None,
     }
 }
 

@@ -370,3 +370,12 @@ it.each([[1990, 'now'], [1970, 'now'], [1969, formatWhen(1969, 2000)], [1960, fo
   const cell = w.findAll('tbody tr')[1].findAll('td')[2]
   expect(cell.text()).toBe(text); expect(cell.classes()).toContain('text-secondary')
 })
+it('marks each of the other computers that says it is a shared one, and says nothing of one that doesn’t', async () => {
+  const others = [computer('accepted', { shared: true, trusted: true }), computer('accepted', { id: 'b'.repeat(64), name: 'cedar' }), computer('accepted', { id: 'c'.repeat(64), name: 'aspen', shared: false })]
+  const w = screen(fakeList('accepted', { computer_list: { ok: true, computers: others } })); await flushPromises()
+  const names = w.findAll('tbody tr').map(row => row.get('td').text())
+  expect(names).toEqual(['0.0.0 this computer', 'birch shared computer', 'cedar', 'aspen'])
+  // The mark changes nothing the person can do, and it is not this computer that is one.
+  expect(w.findAll('tbody tr')[1]!.findAll('button').map(b => b.text())).toEqual(['Block', 'Remove'])
+  expect(w.find('.card-footer').exists()).toBe(false)
+})

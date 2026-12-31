@@ -4,6 +4,9 @@ use std::net::SocketAddr;
 
 pub const COMPUTER_DOMAIN: &[u8] = b"radio computer record 1\n";
 pub const ROLES_MAX: usize = 8;
+/// The role a shared computer's Radio puts in that computer's own record, so that the person's other
+/// computers can say which one it is. It is that computer's word: show it, and decide nothing by it.
+pub const SHARED_ROLE: &str = "radio-shared-computer";
 pub const APPS_MAX: usize = 8;
 pub const SECTION_MAX: usize = 4096;
 pub const COMPUTER_RECORD_MAX: usize = 48 * 1024;

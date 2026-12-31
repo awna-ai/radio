@@ -107,6 +107,8 @@ export interface Computer {
   trusted: boolean
   invitedBy: string | null
   lastSeen: number | null
+  /** Whether it says it is a shared computer. Not a word that it isn't: one with an older Radio says nothing. */
+  shared: boolean
 }
 
 /** Radio's refusal while this computer is in no network of the person's: a new one, or one that was removed. */
@@ -123,6 +125,6 @@ export async function readComputers(transport: RadioTransport): Promise<Computer
       || (entry.last_seen !== undefined && entry.last_seen !== null && !(typeof entry.last_seen === 'number' && entry.last_seen >= 0 && entry.last_seen <= latestDate))) {
       throw new RadioError('computer_list', 'unreadable', unreadableMessage)
     }
-    return { id: entry.id, name: entry.name ?? null, state: entry.state, trusted: entry.trusted ?? false, invitedBy: entry.invited_by ?? null, lastSeen: entry.last_seen ?? null }
+    return { id: entry.id, name: entry.name ?? null, state: entry.state, trusted: entry.trusted ?? false, invitedBy: entry.invited_by ?? null, lastSeen: entry.last_seen ?? null, shared: entry.shared === true }
   })
 }

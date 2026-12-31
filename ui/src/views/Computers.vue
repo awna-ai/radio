@@ -10,7 +10,7 @@ import NotRunning from './NotRunning.vue'
 import PairingCode from './PairingCode.vue'
 import ScopeBadge from './ScopeBadge.vue'
 import FilesReceived from './FilesReceived.vue'
-const props = defineProps<{ apps: string[]; /** Whether this is a shared computer. Radio doesn't say which of the others are. */ shared?: boolean; onStartRadio?: () => unknown }>()
+const props = defineProps<{ apps: string[]; /** Whether this is a shared computer. Each of the others says so itself. */ shared?: boolean; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ changed: []; log: [] }>()
 const words = useRadioWords()
 const thisComputer = computed(() => words.thisComputer.charAt(0).toUpperCase() + words.thisComputer.slice(1))
@@ -62,7 +62,7 @@ function action(computer: Computer, label: string): void {
           <tbody>
             <tr><td><IconDeviceDesktop class="icon me-2" /><template v-if="name !== null">{{ name }} <span class="badge bg-secondary-lt ms-1">{{ words.thisComputer }}</span></template><template v-else>{{ thisComputer }}</template><span v-if="shared" class="badge bg-cyan-lt ms-1"><IconServer class="icon me-1" />shared computer</span></td><td><TStatus color="green" dot>Online</TStatus></td><td class="text-secondary">now</td><td></td></tr>
             <tr v-for="computer in computers" :key="computer.id">
-              <td><IconDeviceDesktop class="icon me-2" /><span :title="computer.name === null ? computer.id : undefined">{{ computer.name ?? `${computer.id.slice(0, 12)}…` }}</span><div v-if="computer.state === 'pending'" class="text-secondary small">Key {{ computer.id.slice(0, 12) }}…<template v-if="computer.invitedBy"> · invited by {{ inviterName(computer.invitedBy) }}</template></div></td>
+              <td><IconDeviceDesktop class="icon me-2" /><span :title="computer.name === null ? computer.id : undefined">{{ computer.name ?? `${computer.id.slice(0, 12)}…` }}</span> <span v-if="computer.shared" class="badge bg-cyan-lt ms-1"><IconServer class="icon me-1" />shared computer</span><div v-if="computer.state === 'pending'" class="text-secondary small">Key {{ computer.id.slice(0, 12) }}…<template v-if="computer.invitedBy"> · invited by {{ inviterName(computer.invitedBy) }}</template></div></td>
               <td><TStatus :color="status(computer).color" dot class="text-nowrap">{{ status(computer).text }}</TStatus></td>
               <td class="text-secondary">{{ lastSeen(computer) }}</td>
               <td><div class="btn-list flex-nowrap">

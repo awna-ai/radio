@@ -95,6 +95,21 @@ pub async fn join(
     Ok(())
 }
 
+/// Has a shared computer say in its own record that it is one. The new record; the catch-up brings it
+/// to the network's other computers.
+pub(crate) fn say_shared(
+    link: &Link,
+    key: &SecretKey,
+    db: &Mutex<FleetDb>,
+    now: f64,
+) -> Option<ComputerRecord> {
+    if !link.rooms_only() {
+        return None;
+    }
+    let signed = db.lock().ok()?.sign_shared(key, link.name(), now);
+    signed.ok()?
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetworkJoin {
     Waiting,

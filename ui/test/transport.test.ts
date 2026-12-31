@@ -64,7 +64,7 @@ describe('the transport', () => {
     await expect(readComputers(fixtureTransport({ computer_list: { ok: false, error: noNetwork } }))).rejects.toMatchObject({ op: 'computer_list', kind: 'refused', message: 'not in a fleet' })
   })
   it('maps computers and defaults missing names and trust', async () => {
-    expect(await readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'accepted', trusted: true }, { id: 'b', name: 'Birch', state: 'pending' }] } }))).toEqual([{ id: 'a', name: null, state: 'accepted', trusted: true, invitedBy: null, lastSeen: null }, { id: 'b', name: 'Birch', state: 'pending', trusted: false, invitedBy: null, lastSeen: null }])
+    expect(await readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'accepted', trusted: true }, { id: 'b', name: 'Birch', state: 'pending' }] } }))).toEqual([{ id: 'a', name: null, state: 'accepted', trusted: true, invitedBy: null, lastSeen: null, shared: false }, { id: 'b', name: 'Birch', state: 'pending', trusted: false, invitedBy: null, lastSeen: null, shared: false }])
   })
   it.each([null, {}, [null], [{ id: 1, state: 'accepted' }], [{ id: 'a', state: null }], [{ id: 'a', state: 'pending', name: 1 }], [{ id: 'a', state: 'pending', trusted: null }]].map((computers) => [computers]))('refuses malformed computer lists %j', async (computers) => {
     await expect(readComputers(fixtureTransport({ computer_list: { ok: true, computers } }))).rejects.toMatchObject({ op: 'computer_list', kind: 'unreadable' })
@@ -79,6 +79,9 @@ it.each([1, false, {}, []])('refuses an unreadable inviter %j', async invited_by
 })
 it.each([[1700000000, 1700000000], [0, 0], [8.64e12, 8.64e12], [null, null], [undefined, null]])('maps when a computer was last seen %j', async (last_seen, lastSeen) => {
   expect(await readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'accepted', last_seen }] } }))).toMatchObject([{ lastSeen }])
+})
+it.each([[true, true], [false, false], [undefined, false], [null, false], ['yes', false]])('takes only a clear word that a computer is a shared one: %j', async (shared, read) => {
+  expect(await readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'accepted', shared }] } }))).toMatchObject([{ shared: read }])
 })
 it.each(['x', -1, JSON.parse('1e400'), true, 1e300, 8.64e12 + 1])('refuses an unreadable last seen %j', async last_seen => {
   await expect(readComputers(fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'a', state: 'accepted', last_seen }] } }))).rejects.toMatchObject({ op: 'computer_list', kind: 'unreadable' })

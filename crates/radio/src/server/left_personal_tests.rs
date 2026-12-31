@@ -880,3 +880,68 @@ fn a_shared_computers_later_network_is_left_only_once_it_is_gone() {
         assert!(server.store.room("garden").unwrap().is_some());
     }
 }
+
+/// The computers `op` lists on `server`, each with its name and what the answer says of it being shared.
+fn listed(server: &mut Server, op: serde_json::Value) -> Vec<(String, Option<serde_json::Value>)> {
+    let response = serde_json::to_value(server.dispatch(op).unwrap()).unwrap();
+    let computers = response["computers"].as_array().unwrap().iter();
+    let mut listed: Vec<_> = computers
+        .map(|one| {
+            let name = one["name"].as_str().unwrap().to_owned();
+            (name, one.get("shared").cloned())
+        })
+        .collect();
+    listed.sort_by(|a, b| a.0.cmp(&b.0));
+    listed
+}
+
+#[test]
+fn a_shared_computer_is_marked_on_the_other_computers_of_each_personal_network() {
+    let [first, home, fixture, third] = [(); 4].map(|()| Fixture::new());
+    let (mut first_server, first_id) = founder(&first, "birch");
+    let (mut home_server, home_id) = founder(&home, "cedar");
+    let mut plain = reachable(unlinked(&third, "aspen"));
+    join(&mut plain, "join", &code(&mut first_server)).unwrap();
+    let mut shared = shared_in_both(&fixture, &mut first_server, &mut home_server);
+
+    let marked = ("test-host".to_owned(), Some(serde_json::json!(true)));
+    let silent = |name: &str| (name.to_owned(), None);
+    for (server, id, others) in [
+        (&mut first_server, &first_id, vec![silent("aspen")]),
+        (&mut home_server, &home_id, vec![]),
+    ] {
+        let want: Vec<_> = others.into_iter().chain([marked.clone()]).collect();
+        let by_id = serde_json::json!({"v":1,"op":"network_computer_list","network":id});
+        let until = Instant::now() + Duration::from_secs(8);
+        while listed(server, by_id.clone()) != want && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(listed(server, by_id), want);
+        let list = serde_json::json!({"v":1,"op":"computer_list"});
+        assert_eq!(listed(server, list), want);
+    }
+    // The others say nothing of themselves, and it says of nobody else that they are shared.
+    let list = serde_json::json!({"v":1,"op":"computer_list"});
+    let others = listed(&mut shared, list.clone());
+    assert_eq!(others, [silent("aspen"), silent("birch")]);
+
+    // An app can't give a computer the mark.
+    let resign = serde_json::json!({
+        "v":1,"op":"resign","app":"lantern","roles":[radio_link::computer_record::SHARED_ROLE]
+    });
+    first_server
+        .store
+        .register("lantern", "1.0", &[], now().unwrap())
+        .unwrap();
+    assert_eq!(
+        first_server.dispatch(resign).unwrap_err(),
+        "that role is Radio's own"
+    );
+    // A computer the person turns away is not described by its own word.
+    let block = serde_json::json!({"v":1,"op":"computer_block","computer":"test-host"});
+    first_server.dispatch(block).unwrap();
+    assert_eq!(
+        listed(&mut first_server, list),
+        [silent("aspen"), silent("test-host")]
+    );
+}

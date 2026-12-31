@@ -180,6 +180,21 @@ impl Asleep {
         handlers: Arc<dyn radio_link::handler::Handlers>,
         limits: Limits,
     ) -> Computer {
+        self.start(name, handlers, limits, false)
+    }
+
+    fn wake_shared(self, name: &str) -> Computer {
+        let handlers = Arc::new(radio_link::handler::NoHandlers);
+        self.start(name, handlers, Limits::default(), true)
+    }
+
+    fn start(
+        self,
+        name: &str,
+        handlers: Arc<dyn radio_link::handler::Handlers>,
+        limits: Limits,
+        rooms_only: bool,
+    ) -> Computer {
         let Self {
             addrs,
             key,
@@ -194,7 +209,7 @@ impl Asleep {
             Local {
                 rooms: None,
                 room_cache: None,
-                rooms_only: false,
+                rooms_only,
                 shared: Arc::default(),
                 deliveries: None,
                 name: name.into(),
@@ -1867,6 +1882,47 @@ fn what_passes_links_on_keeps_no_stopped_link_open() {
     assert!(!linking.runs(&id));
     let told = linking.take_back_link_ask(&"b".repeat(64));
     assert_eq!(told.err(), Some("the link stopped"));
+}
+
+/// Which of the others `computer` knows to be shared ones.
+fn shared(computer: &Computer) -> Vec<String> {
+    let shared = computer.db.lock().unwrap().shared_computers().unwrap();
+    shared.into_iter().collect()
+}
+
+#[test]
+fn a_shared_computer_tells_the_one_that_let_it_in_and_the_others_hear_it_in_their_catch_up() {
+    // The first hears of it at once: its own rounds are a minute apart.
+    let (alpha, beta, cedar) = (
+        Computer::new("garden"),
+        quick("birch", true),
+        quick("cedar", false),
+    );
+    alpha.found();
+    beta.node.join(alpha.code(), now()).unwrap();
+    let only = vec![beta.node.id().to_string()];
+    wait(|| shared(&alpha) == only);
+    assert_eq!(alpha.node.link().catch_up_rounds(), 0);
+
+    // One that says nothing of itself is not marked, and passes on what the shared one said.
+    cedar.node.join(alpha.code(), now()).unwrap();
+    wait(|| alpha.state(&cedar) == Some(State::Accepted));
+    wait(|| shared(&cedar) == only);
+    assert_eq!(shared(&alpha), only);
+    assert_eq!(shared(&beta), Vec::<String>::new());
+    let own = cedar.db.lock().unwrap().computer_record(&cedar.node.id());
+    assert_eq!(own, Ok(None));
+}
+
+#[test]
+fn a_shared_computer_that_joined_before_it_could_say_so_does_once_its_radio_starts() {
+    let (alpha, beta) = (quick("garden", false), Computer::new("birch"));
+    alpha.found();
+    beta.node.join(alpha.code(), now()).unwrap();
+    wait(|| alpha.state(&beta) == Some(State::Accepted));
+    assert_eq!(shared(&alpha), Vec::<String>::new());
+    let beta = beta.sleep().wake_shared("birch");
+    wait(|| shared(&alpha) == [beta.node.id().to_string()]);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use super::*;
 use crate::admit::Admission;
 use crate::computer_record::{
-    self, APPS_MAX, ComputerBody, ComputerRecord, ROLES_MAX, SECTION_MAX,
+    self, APPS_MAX, ComputerBody, ComputerRecord, ROLES_MAX, SECTION_MAX, SHARED_ROLE,
 };
 use crate::topic::{self, Received, TOPIC_MESSAGE_MAX, TopicMessage};
 use sha2::{Digest, Sha256};
@@ -2628,6 +2628,118 @@ fn resign_versions_only_changes_and_keeps_omitted_roles_and_addresses() {
             .version,
         1
     );
+}
+
+/// Lets a new computer called `name` into `db`'s network and hands over the record it signs there.
+fn with_role(db: &mut FleetDb, node: &iroh::SecretKey, name: &str, role: &str) -> iroh::SecretKey {
+    let peer = iroh::SecretKey::generate();
+    computer(db, &peer.public(), name, State::Accepted, None, &[]);
+    let body = ComputerBody {
+        fleet: db.fleet().unwrap().unwrap().body.id,
+        key: peer.public().to_string(),
+        version: 1,
+        name: name.into(),
+        roles: vec![role.into()],
+        addrs: vec![],
+        apps: BTreeMap::new(),
+    };
+    db.apply_computer(&node.public(), &computer_record::sign(body, &peer))
+        .unwrap();
+    peer
+}
+
+#[test]
+fn a_shared_computer_says_so_once_in_its_own_record() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let node = iroh::SecretKey::generate();
+    assert_eq!(
+        db.sign_shared(&node, "garden", 10.0),
+        Ok(None),
+        "in no network"
+    );
+    db.found(&node, "garden", &temp.link()).unwrap();
+    let said = db.sign_shared(&node, "garden", 10.0).unwrap().unwrap();
+    assert_eq!(said.verify(), Ok(()));
+    assert_eq!(said.body.roles, [SHARED_ROLE]);
+    assert_eq!((said.body.name.as_str(), said.body.version), ("garden", 10000));
+    // Its addresses went with its join, and no app has a section on a shared computer.
+    assert!(said.body.addrs.is_empty() && said.body.apps.is_empty());
+    assert_eq!(db.computer_record(&node.public()), Ok(Some(said.clone())));
+    // Under another name the others, who know it by the first, would refuse it.
+    assert_eq!(db.sign_shared(&node, "meadow", 99.0), Ok(None));
+    assert_eq!(db.computer_record(&node.public()), Ok(Some(said)));
+}
+
+#[test]
+fn a_shared_computer_keeps_what_its_record_said_before() {
+    let temp = Temp::new();
+    let (mut db, node) = temp.found();
+    let roles = ["hub".into(), "steward".into()];
+    let before = db
+        .resign(&node, "garden", &addr(), "lantern", Some("one"), Some(&roles), 10.0)
+        .unwrap();
+    let said = db.sign_shared(&node, "garden", 5.0).unwrap().unwrap();
+    assert_eq!(said.verify(), Ok(()));
+    assert_eq!(said.body.roles, ["hub", SHARED_ROLE, "steward"]);
+    assert_eq!(said.body.version, before.body.version + 1);
+    assert_eq!(said.body.apps, before.body.apps);
+    assert_eq!(said.body.addrs, before.body.addrs);
+}
+
+#[test]
+fn a_shared_computer_says_so_in_no_network_but_a_personal_one() {
+    let temp = Temp::new();
+    let mut db = temp.open();
+    let key = iroh::SecretKey::generate();
+    let id = "a".repeat(64);
+    db.found_network(&key, &id, "garden", &temp.0.join("recovery.key"))
+        .unwrap();
+    assert_eq!(db.sign_shared(&key, "garden", 10.0), Ok(None));
+    assert_eq!(db.computer_record(&key.public()), Ok(None));
+}
+
+#[test]
+fn only_an_accepted_computer_that_says_so_is_a_shared_one() {
+    let temp = Temp::new();
+    let (mut db, node) = temp.found();
+    assert_eq!(db.shared_computers(), Ok(HashSet::new()));
+    let shared = with_role(&mut db, &node, "meadow", SHARED_ROLE).public();
+    with_role(&mut db, &node, "birch", "hub");
+    let silent = iroh::SecretKey::generate().public();
+    computer(&db, &silent, "cedar", State::Accepted, None, &[]);
+    let only = HashSet::from([shared.to_string()]);
+    assert_eq!(db.shared_computers(), Ok(only.clone()));
+    // Its own record is not one of the others'.
+    db.sign_shared(&node, "garden", 10.0).unwrap().unwrap();
+    assert_eq!(db.shared_computers(), Ok(only.clone()));
+    // Nobody is helped to let one in, or back in, by its own word.
+    for state in ["pending", "blocked"] {
+        db.conn
+            .execute("UPDATE computers SET state = ?1", [state])
+            .unwrap();
+        assert_eq!(db.shared_computers(), Ok(HashSet::new()), "{state}");
+    }
+    db.conn
+        .execute("UPDATE computers SET state = 'accepted'", [])
+        .unwrap();
+    assert_eq!(db.shared_computers(), Ok(only));
+}
+
+#[test]
+fn an_app_gives_no_computer_radios_own_role() {
+    let temp = Temp::new();
+    let (mut db, node) = temp.found();
+    for roles in [
+        vec![SHARED_ROLE.to_owned()],
+        vec!["hub".into(), SHARED_ROLE.into()],
+    ] {
+        assert_eq!(
+            db.resign(&node, "garden", &[], "lantern", None, Some(&roles), 10.0),
+            Err("that role is Radio's own")
+        );
+        assert_eq!(db.computer_record(&node.public()), Ok(None));
+    }
 }
 
 #[test]

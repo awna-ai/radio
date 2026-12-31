@@ -193,6 +193,8 @@ impl Node {
             handlers,
         ))?);
         link.configure_fleet(db.clone());
+        // One that joined with a Radio that couldn't say so says it now.
+        let _ = join::say_shared(&link, &key, &db, now());
         let _ = runtime.block_on(link.sync_topic());
         Ok(Self::drive_link(
             runtime, link, key, db, limits, true, on_record, signs,
@@ -326,7 +328,19 @@ impl Node {
         let (sender, receiver) = sync_channel(1);
         self.runtime.handle().spawn(async move {
             let result = join::join(&link, &key, &db, &code, now).await;
+            let shared = result
+                .is_ok()
+                .then(|| join::say_shared(&link, &key, &db, now))
+                .flatten();
             let _ = sender.send(result);
+            // The one that let it in needn't wait for a catch-up round, nor the join for this.
+            if let Some(record) = shared
+                && let Ok(peer) = link
+                    .peer_without_fetch(code.inviter, &code.hints.direct)
+                    .await
+            {
+                let _ = peer.send_computer(&record).await;
+            }
         });
         wait(receiver, WAIT, STILL_TELLING)?
     }
