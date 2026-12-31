@@ -326,7 +326,7 @@ fn name_in(network: &HashMap<String, Participant>, key: &String) -> Option<Strin
     network.get(key)?.name.as_deref().map(compared)
 }
 
-/// Everyone [`named`] knows a name of in this network.
+/// Everyone in this network whose name [`named`] compares.
 pub(super) fn members(db: &FleetDb) -> Result<Vec<String>, &'static str> {
     let listed = listed(db, Some(&[]))?.into_iter();
     Ok(listed.map(|one| one.computer).collect())

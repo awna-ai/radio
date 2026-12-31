@@ -76,10 +76,7 @@ fn an_invitation_tells_two_networks_of_one_name_apart() {
     });
     confirmed(&mut porch.server, invite).unwrap();
     let ask = seen.lock().unwrap().pop().unwrap();
-    let (ours, theirs) = (
-        format!("garden ({}…)", &garden[..8]),
-        format!("garden ({}…)", &library[..8]),
-    );
+    let (ours, theirs) = (format!("garden {garden}"), format!("garden {library}"));
     let lines: Vec<_> = ask.message.lines().collect();
     assert!(
         lines[0].ends_with(&format!("in {ours} (internal), shared with {theirs}")),

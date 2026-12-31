@@ -282,7 +282,7 @@ impl Server {
     }
 
     /// A network's name, or its id when that doesn't read cleanly. Where a room's two networks have one
-    /// name, the start of the id tells them apart, as it does in the lines at the end.
+    /// name, the whole id tells them apart: a founder can choose how their network's id starts.
     fn short_network(&mut self, network: &str, belongs: Belongs) -> String {
         let Some(name) = self.network_name(network) else {
             return network.to_owned();
@@ -291,7 +291,7 @@ impl Server {
             .shared_with
             .is_some_and(|other| self.network_name(other) == self.network_name(belongs.network));
         if alike {
-            format!("{name} ({}…)", network.get(..8).unwrap_or(network))
+            format!("{name} {network}")
         } else {
             name
         }
