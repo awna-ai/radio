@@ -75,7 +75,7 @@ it('says what a mark does, and that a relay is added in a terminal', async () =>
   const said = plain(card(await open(radio())).text())
   for (const words of ['on this computer only', 'you or your household run', 'an outside security review', 'joins a network only once each relay it uses is marked',
     'In a network, this computer uses the relays listed here, marked or not', "Taking a mark off doesn't change that",
-    "Only the network's founder adds or removes a relay", 'secret token', 'radio network relay add <network> <address>', 'waits for the token on a line of its own, so never put the token in the command']) expect(said).toContain(words)
+    "Only the network's founder adds or removes a relay", 'secret token', 'radio network relay add <network> <address>', 'waits for the token: paste it, press Return, then Control-D. Never put the token in the command itself']) expect(said).toContain(words)
   expect(said).not.toContain('shared computer')
 })
 
@@ -248,7 +248,7 @@ it('keeps what it knew when Radio can’t say it again, and says so', async () =
   fake.call = async (op, request) => !up && op.startsWith('network_relay_') ? { ok: false, error: 'the network store is busy' } : call(op, request)
   const w = await open(fake)
   up = false; await tick()
-  expect(card(w).findAll('[role=alert]').map(item => plain(item.text()))).toEqual(["Relays can't be shown: the network store is busy", "Your marks can't be read again, so what you see here may be old: the network store is busy"])
+  expect(card(w).findAll('[role=alert]').map(item => plain(item.text()))).toEqual(["Relays can't be read again, so this list may be old: the network store is busy", "Your marks can't be read again, so what you see here may be old: the network store is busy"])
   expect(rows(w)).toEqual([marked(birch), unmarked(elm)])
   // The next network starts without what was said under this one.
   await pick(w, 'Your computers')

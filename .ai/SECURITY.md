@@ -1979,7 +1979,7 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   changed because it was asked. Radio tells no app of a Cancel, so the line stays until the mark changes or the person closes it. An answer without
   `confirming` is shown as unreadable, never as done. A relay's address is the founder's own word, so it is shown whole and as text, apart from this
   screen's words. An address without a path is compared with a slash after it, as the gate does; any other difference is another
-  relay. While the marks can't be read the page says so, that what it shows may be old, and offers no change if it never read them. The page says that this computer uses each relay listed, marked or not, since marks are checked only when it joins. On a shared computer it offers none. Adding a relay takes
+  relay. While the marks can't be read the page says so, that what it shows may be old, and offers no change if it never read them. The page says that this computer uses the relays listed, marked or not: Radio checks marks when it joins, and doesn't yet check them when a newer record adds a relay, which N10 asks for. The one exception, which the page doesn't name, is a founder's store that joined or was recovered: its pusher sends nothing to an unmarked relay (above), and no op makes such a founder yet. On a shared computer it offers none. Adding a relay takes
   its admit token, which never goes through the screen: the page names the command instead.
 - The screen's Networks and Status views render every string from Radio as text (computer names,
   file names and log lines can come from other computers). A join code is kept only in the view's

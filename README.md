@@ -975,7 +975,7 @@ In your code:
   shows the relay's address. Forward a `url` only from protocol minor 43: an older Radio changes the mark when asked, with no
   alert, and until an outside security review passes, a mark is what lets this computer join a network on that relay. A `url` alone asks
   to mark, so check for `url`, not for `known`. A script that gets into your page can read which relays the person marked, and make Radio
-  ask about any address, again after each Cancel. Up to 16 questions wait at once, each shown for up to two minutes, and while they do Radio
+  ask about any address, again after each Cancel. Up to 16 questions wait at once, each shown for up to two minutes. Once 16 wait, Radio
   refuses the person's own posts, approvals and marks that need one. If you would rather not allow that, refuse a request with a `url`: the
   screen then says that Radio refused.
 - **Refuse a request that brings its own `op` or `v`**, so the op you checked is the op you send. In Rust,
