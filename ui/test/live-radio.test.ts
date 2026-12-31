@@ -187,7 +187,7 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     await until(() => expect(wrapper.get('.network-page').text()).toContain('“Sam at home”'))
     await named('.network-page button', 'Leave paddock').trigger('click')
     await named('.network-page button', 'Leave it').trigger('click')
-    await until(() => expect(wrapper.get('.network-page').text()).toContain('This computer left paddock'))
+    await until(() => expect(wrapper.get('.network-page').text()).toContain('This computer left \u2068paddock\u2069'))
     await named('.network-page button', 'Delete paddock here').trigger('click')
     await named('.network-page button', 'Delete it all').trigger('click')
     await until(() => expect(wrapper.get('.network-list').text()).not.toContain('paddock'))
