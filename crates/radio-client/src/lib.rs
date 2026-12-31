@@ -723,8 +723,8 @@ pub enum Request {
         limit: Option<u32>,
     },
     /// Asks the person to let accepted members of a room's network into the room, by their computer ids in
-    /// that network (minor 40): one `computer`, or up to 20 `computers`. From minor 84 nobody is in before
-    /// the person confirms it in Radio's own alert.
+    /// that network (minor 40): one `computer`, or from minor 84 up to 20 `computers`. From then on nobody is
+    /// in before the person confirms it in Radio's own alert.
     RoomInvite {
         room: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

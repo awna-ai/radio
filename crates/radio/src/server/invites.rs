@@ -192,18 +192,18 @@ impl Server {
         let shared = row
             .shared_with
             .as_deref()
-            .map(|other| format!(", shared with {}", self.short_network(other)))
+            .map(|other| format!(", shared with {}", self.short_network(other, row.belongs())))
             .unwrap_or_default();
         let mut lines = vec![
             format!(
                 "Room: {title}, in {} ({}){shared}",
-                self.short_network(&row.network),
+                self.short_network(&row.network, row.belongs()),
                 self.scope_of(row.belongs())?
             ),
             String::new(),
         ];
         for one in self.invited_people(room, joining)? {
-            lines.push(self.invited_line(&one)?);
+            lines.push(self.invited_line(&one, row.belongs())?);
         }
         lines.extend([
             String::new(),
@@ -219,7 +219,8 @@ impl Server {
         })
     }
 
-    /// Who they are, compared with those in the room as if they were in it already.
+    /// Who they are, compared with everybody in the room's network, or in a shared room in both: who is
+    /// meant may be in neither the room nor the invitation.
     fn invited_people(
         &mut self,
         room: &str,
@@ -229,11 +230,19 @@ impl Server {
         let mut sides = self.sides(room)?;
         if let Some(sides) = &mut sides {
             sides.people.extend_from_slice(joining);
+            sides.people.extend(name_ops::members(&members)?);
+            if let Some(theirs) = &sides.theirs {
+                sides.people.extend(name_ops::members(theirs)?);
+            }
         }
         Ok(name_ops::named(&members, joining, sides.as_ref())?)
     }
 
-    fn invited_line(&mut self, one: &radio_client::NetworkParticipant) -> Result<String, String> {
+    fn invited_line(
+        &mut self,
+        one: &radio_client::NetworkParticipant,
+        belongs: Belongs,
+    ) -> Result<String, String> {
         let who = &one.participant;
         let (called, word) = match &who.name {
             Some(name) if who.vouched_by.is_some() => (in_quotes(name), ", vouched for"),
@@ -252,7 +261,7 @@ impl Server {
         let from = who
             .network
             .as_deref()
-            .map(|network| format!(", from {}", self.short_network(network)))
+            .map(|network| format!(", from {}", self.short_network(network, belongs)))
             .unwrap_or_default();
         Ok(format!("{called}, {}{word}{twin}{from}", who.fingerprint))
     }
@@ -266,13 +275,25 @@ impl Server {
         Ok(db
             .computers()?
             .into_iter()
-            .find(|computer| computer.key == key)
+            .find(|computer| {
+                computer.key == key && computer.state == radio_link::fleet_db::State::Accepted
+            })
             .and_then(|computer| computer.name))
     }
 
-    /// A network's name, or its id when that doesn't read cleanly.
-    fn short_network(&mut self, network: &str) -> String {
-        self.network_name(network)
-            .unwrap_or_else(|| network.to_owned())
+    /// A network's name, or its id when that doesn't read cleanly. Where a room's two networks have one
+    /// name, the start of the id tells them apart, as it does in the lines at the end.
+    fn short_network(&mut self, network: &str, belongs: Belongs) -> String {
+        let Some(name) = self.network_name(network) else {
+            return network.to_owned();
+        };
+        let alike = belongs
+            .shared_with
+            .is_some_and(|other| self.network_name(other) == self.network_name(belongs.network));
+        if alike {
+            format!("{name} ({}…)", network.get(..8).unwrap_or(network))
+        } else {
+            name
+        }
     }
 }

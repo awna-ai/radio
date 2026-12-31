@@ -5067,10 +5067,21 @@ const DOUBLE_QUOTES: &[char] = &[
 ];
 
 /// Somebody else's title or name as Radio shows it among its own words: on one line, and in quotes it
-/// can't close.
+/// can't close. Text written from right to left is set apart, or it would change the order in which the
+/// words after it are drawn, and move a fingerprint into the quotes.
 fn in_quotes(text: &str) -> String {
     let text = radio_rooms::clean_status_line(text).replace(DOUBLE_QUOTES, "'");
-    format!("“{text}”")
+    if text.chars().any(may_run_right_to_left) {
+        format!("“\u{2068}{text}\u{2069}”")
+    } else {
+        format!("“{text}”")
+    }
+}
+
+/// The blocks Unicode keeps for scripts written from right to left.
+fn may_run_right_to_left(c: char) -> bool {
+    matches!(c, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}'
+        | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}')
 }
 
 /// `n` and the word, plural unless `n` is one.

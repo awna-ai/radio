@@ -326,6 +326,12 @@ fn name_in(network: &HashMap<String, Participant>, key: &String) -> Option<Strin
     network.get(key)?.name.as_deref().map(compared)
 }
 
+/// Everyone [`named`] knows a name of in this network.
+pub(super) fn members(db: &FleetDb) -> Result<Vec<String>, &'static str> {
+    let listed = listed(db, Some(&[]))?.into_iter();
+    Ok(listed.map(|one| one.computer).collect())
+}
+
 /// Nobody, once a removal took the network's record and members off this computer, nor in the personal
 /// network, whose computers sign no name for one another. With `vouched`, only those keys come with a
 /// vouch.

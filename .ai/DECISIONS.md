@@ -6,8 +6,8 @@ The decisions this repo was founded on (2026-11-10). Newer decisions go above th
 
 An app could let any accepted member of a network into a room of it, with no word from the person, and the newcomer was sent the last thirty days (`SECURITY.md`, N15's gap).
 
-- **Radio asks, in its own alert, before anybody is in.** What a newcomer has read can't be taken back, so this belongs with the writes a person confirms. Every app waits for it, those that invited by themselves too, and a computer that can't show the alert lets nobody in: a way around it there would be the way every app takes.
-- **One alert for everybody asked for at once, at most 20.** Three alerts for three people teach the person to press through them. Twenty lines can each be read, with the fingerprint beside the name. All come in or nobody does, so the yes is for what the alert said.
+- **Radio asks, in its own alert, before anybody is in.** What a newcomer has read can't be taken back, so this belongs with the writes a person confirms. Every app waits for it, those that invited by themselves too, and a computer that can't show the alert lets nobody in. If there were a way around the alert, any app could take it.
+- **One alert for everybody asked for at once, at most 20.** Three alerts for three people teach the person to press through them. Twenty lines can each be read, with the fingerprint beside the name, and each says whether another computer of the room's networks goes by that name, in the room or not: the one the person has in mind may not be in yet. All come in or nobody does, so the yes is for what the alert said.
 - **The yes is for what was shown.** Radio puts the same alert together again when the person presses Invite, and refuses when it would say anything else: another name, a vouch taken back, a new scope.
 - **A write that waits keeps newcomers out, and an invitation that waits stops no write.** A write asked for first was confirmed for those in the room then (N12). One asked for later is shown after the invitation, so the person knows who reads it.
 - **Taking somebody out asks nothing.** It takes reading away, and may be urgent.

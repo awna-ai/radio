@@ -429,7 +429,7 @@ id in the room's network as `network_computer_list` shows it, or `computers`, up
 no write into the room may be waiting for the person's approval. A post from any other computer answers as if the room
 did not exist.
 
-**Letting somebody in is the person's own step** (protocol minor 84), since whoever comes in reads the room's last thirty days. `room_invite`
+**Letting somebody in is the person's own step** (protocol minor 84), since whoever comes in reads the room's last thirty days and its status lines. `room_invite`
 answers `confirming: true`, and Radio asks the person in its own alert, once for everybody you named. Nobody is in
 before they press Invite. An app that invites by itself today will wait for that yes, and a computer that can't show an alert, every one but a Mac today, lets
 nobody in.

@@ -184,6 +184,23 @@ fn a_name_or_a_title_cannot_pass_for_the_alerts_own_words() {
     );
 }
 
+/// Letters written from right to left change the order in which what follows is drawn.
+#[test]
+fn a_right_to_left_name_is_set_apart_from_the_alerts_own_words() {
+    let (_fixture, mut server, network, _opener, _cedar) = invite_fixture();
+    let sly = member(&mut server, &network, Some("Rae, vouched for א"));
+    let mut open = room_network_open("create_room", "shed", &network);
+    open["title"] = json!("עץ");
+    written(&mut server, open).unwrap();
+    let (ask, _) = asked(&mut server, invite("shed", &[&sly]));
+    assert_eq!(ask.header, "Let 1 computer into “\u{2068}עץ\u{2069}”?");
+    let line = format!(
+        "“\u{2068}Rae, vouched for א\u{2069}”, {}, nobody has vouched for this name",
+        &sly[..16]
+    );
+    assert_eq!(ask.message.lines().nth(2), Some(&*line));
+}
+
 #[test]
 fn an_invitation_with_nobody_new_asks_nothing() {
     let (_fixture, mut server, _network, opener, cedar) = invite_fixture();
@@ -255,10 +272,21 @@ fn one_who_may_not_come_in_keeps_everybody_out() {
 /// What the person said yes to must still be so when it is done.
 #[test]
 fn a_yes_counts_only_for_what_was_asked() {
-    let changes: [(&str, fn(&mut Server, &str, &radio_link::SecretKey), &str); 5] = [
+    let changes: [(&str, fn(&mut Server, &str, &radio_link::SecretKey), &str); 6] = [
         (
             "a name",
             |server, network, cedar| put_name(server, network, cedar, "Sam Ortiz"),
+            INVITE_MOVED,
+        ),
+        (
+            "a vouch",
+            |server, network, cedar| {
+                let cedar = cedar.public().to_string();
+                let back = json!({
+                    "v":1,"op":"network_vouch_remove","network":network,"computer":cedar
+                });
+                server.dispatch(back).unwrap();
+            },
             INVITE_MOVED,
         ),
         (
@@ -309,6 +337,10 @@ fn a_yes_counts_only_for_what_was_asked() {
     for (what, change, error) in changes {
         let (_fixture, mut server, network, _opener, cedar) = invite_fixture();
         let computer = cedar.public().to_string();
+        if what == "a vouch" {
+            put_name(&server, &network, &cedar, "Cedar Elm");
+            vouch(&mut server, &network, &computer, "Cedar Elm");
+        }
         server.confirm = Some(answering(Answer::Confirmed).0);
         waits(&server.dispatch(invite("garden", &[&computer])).unwrap());
         change(&mut server, &network, &cedar);
@@ -322,7 +354,7 @@ fn a_yes_counts_only_for_what_was_asked() {
 }
 
 /// A write the person is asked about after an invitation is shown after they answered that one, so they
-/// know who reads it; one asked before keeps newcomers out.
+/// know who reads it.
 #[test]
 fn a_write_asked_for_after_an_invitation_does_not_undo_it() {
     let (_fixture, mut server, _network, opener, cedar) = invite_fixture();
@@ -467,7 +499,7 @@ fn a_list_goes_on_after_the_network_is_left() {
     written(&mut server, open).unwrap();
     room_invite(&mut server, "garden", &cedar, true).unwrap();
     let left = json!({"v":1,"op":"network_leave","network":network});
-    server.dispatch(left).unwrap();
+    written(&mut server, left).unwrap();
     assert_eq!(listed(&mut server, "shed"), Ok(vec![opener.clone()]));
     assert_eq!(listed(&mut server, "garden"), Ok(vec![opener, cedar]));
 }

@@ -35,6 +35,59 @@ fn an_invitation_compares_the_names_of_everybody_it_would_let_in() {
     }
 }
 
+/// The one the person has in mind may be in neither the room nor the invitation.
+#[test]
+fn an_invitation_names_a_lookalike_who_is_not_in_the_room() {
+    let mut porch = Porch::new();
+    let (garden, library) = (porch.garden.clone(), porch.library.clone());
+    porch.member(&garden, "Rae Nguyen");
+    porch.member(&library, "Hazel");
+    let sly = porch.member(&library, "rae nguyen");
+    let twin = porch.member(&garden, "hazel");
+    let (confirm, seen) = answering(Answer::Confirmed);
+    porch.server.confirm = Some(confirm);
+    for (computer, network) in [(sly, "library"), (twin, "garden")] {
+        let invite = json!({
+            "v":1,"op":"room_invite","room":"porch","computer":computer,"networks":true
+        });
+        confirmed(&mut porch.server, invite).unwrap();
+        let ask = seen.lock().unwrap().pop().unwrap();
+        let end = format!("somebody else goes by it, from {network}");
+        let line = ask.message.lines().nth(2).unwrap();
+        assert!(line.ends_with(&end), "{line}");
+    }
+}
+
+/// A founder names their own network, so the linked one may be called what this one is.
+#[test]
+fn an_invitation_tells_two_networks_of_one_name_apart() {
+    let mut porch = Porch::new();
+    let (garden, library) = (porch.garden.clone(), porch.library.clone());
+    let sly = porch.member(&library, "Rae");
+    let index = porch.server.fleet_db_path.clone().unwrap();
+    rusqlite::Connection::open(index)
+        .unwrap()
+        .execute("UPDATE networks SET name = 'garden'", [])
+        .unwrap();
+    let (confirm, seen) = answering(Answer::Confirmed);
+    porch.server.confirm = Some(confirm);
+    let invite = json!({
+        "v":1,"op":"room_invite","room":"porch","computer":sly,"networks":true
+    });
+    confirmed(&mut porch.server, invite).unwrap();
+    let ask = seen.lock().unwrap().pop().unwrap();
+    let (ours, theirs) = (
+        format!("garden ({}…)", &garden[..8]),
+        format!("garden ({}…)", &library[..8]),
+    );
+    let lines: Vec<_> = ask.message.lines().collect();
+    assert!(
+        lines[0].ends_with(&format!("in {ours} (internal), shared with {theirs}")),
+        "{lines:?}"
+    );
+    assert!(lines[2].ends_with(&format!(", from {theirs}")), "{lines:?}");
+}
+
 /// The garden and the library, linked, and `porch`, a room of the garden's shared with the library.
 struct Porch {
     _fixture: Fixture,

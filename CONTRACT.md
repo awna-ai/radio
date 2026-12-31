@@ -338,18 +338,19 @@ or drops it with `outbox_decline`.
   - While a status line, a clear or a turn waits, `room_invite` adds nobody new to its room.
     `deliberation_step` and `deliberation_time_box` never wait.
 - **So does letting somebody into a room** (minor 84, SECURITY N12 and N15). Whoever comes in is sent the room's
-  messages of the last thirty days, which can't be taken back. So `room_invite` lets nobody in when asked: it is checked as below
+  messages of the last thirty days, its live status lines and who is in it, which can't be taken back. So `room_invite` lets nobody in when asked: it is checked as below
   (§ *Rooms*), answers `confirming: true` with no `participants`, and waits as a post does, in the same places. One alert is for everybody
   one request names, headed *Let 3 computers into “Orchard”?*, with the room, its network and, for a shared room, the linked one. It
   has a line for each computer: the name it goes by, its fingerprint, whether somebody vouched for that name, whether
-  somebody else goes by it, and in a shared room which network it is from; for a computer of the person's own, what they call it. Only Invite there lets them in, all of
+  another computer of the room's network, or of either network of a shared room, goes by it, and in a shared room which network it is from; for a computer of the person's own, what they call it. Only Invite there lets them in, all of
   them or nobody, checked again at that moment and only into the very room the alert named. Read `room_participant_list` to see when.
   - **Nothing to ask.** When everybody named is in the room already, it answers `participants` at once, with no alert.
   - **When it no longer holds.** If the alert would say something else by then (a name, a vouch, the room's title, the network's scope), nobody comes in, and
     `what you were asked about has changed; ask again` stands in Radio's log alone, as every refusal at that moment does.
   - **One at a time for each room.** Another answers `an invitation into that room already waits for confirmation`, whomever it names.
-  - **What the person writes meanwhile** is asked about after the invitation, so they know who will read it. A write that waited first keeps the
-    invitation from being asked for (`the room has writes waiting for approval`), and so does a held one, then or when the person says yes.
+  - **What the person writes meanwhile** is asked about after the invitation, so they know who will read it.
+  - **A write that waits already** keeps the invitation from being asked for: `the room has writes waiting for approval`. A member's write held
+    after that, before the person says yes, keeps everybody out with the same words, in Radio's log alone.
   - A computer that can't show an alert lets nobody into a room. `room_remove` never waits.
 - **So does a quote that assistants may read** (minor 62, SECURITY N6 and N15), and every quote into a room of an
   internal network (minor 66). A `quote_post` with
