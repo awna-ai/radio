@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import RadioScreen from '../src/RadioScreen.vue'
 import { radioTransport } from '../src/transport'
 import { usePanel } from '../src/views/usePanel'
+import { usePanelList } from '../src/views/usePanelList'
 import { useRooms } from '../src/views/useRooms'
 import { fixture, fixtureTransport } from './fake-transport'
 
@@ -336,4 +337,47 @@ it('warns above an open deliberation as soon as its network is marked external',
   expect(w.find('.alert-warning').exists()).toBe(false)
   scope = 'external'; await tick()
   expect(w.find('.alert-warning').exists()).toBe(true)
+})
+/** More pages than the screen reads, all but one room of them this computer's own, so little is drawn. */
+const crowded = (request: Record<string, unknown> | undefined) => ({ ok: true, rooms: !request?.networks ? [room('garden', 'local', 'local')]
+  : [...request.after ? [] : [room('council', makers, 'external')], ...Array.from({ length: 500 }, (_, i) => room(`l${i}`, 'local', 'local'))].slice(0, 500) })
+it('tells the person that rooms are left out, on each tab and also where nothing is listed', async () => {
+  const rooms = screen(radio(panelRoom(), {}, { list_rooms: crowded })); await vi.waitFor(() => expect(rooms.get('[role=status]').text()).toContain('more rooms than this list takes'))
+  const left = 'A network has more rooms than this screen lists, so some panels may be left out.'
+  const none = screen(radio(panelRoom(), {}, { list_rooms: crowded }), 'deliberations'); await vi.waitFor(() => expect(none.text()).toContain('No panels yet'))
+  expect(none.get('[role=status]').text()).toBe(left)
+  const some = screen(radio(panelRoom(), {}, { ...panelAnswers(), list_rooms: crowded }), 'deliberations'); await vi.waitFor(() => expect(some.find('.list-group-item').exists()).toBe(true))
+  expect(some.get('[role=status]').text()).toBe(left)
+}, 30_000)
+it('reads no further page once it has a deliberation’s room', async () => {
+  const pages: unknown[] = []
+  const list_rooms = (request: Record<string, unknown> | undefined) => { if (request?.networks) pages.push(request.after); return crowded(request) }
+  const state = { ...fixture('47-deliberation_state'), room_network: makers }
+  let panel!: ReturnType<typeof usePanel>
+  mounted.push(mount({ setup() { panel = usePanel(radio(panelRoom(), {}, { ...panelAnswers(state), list_rooms }), 'council', () => 'sam', makers); return () => null } })); await flushPromises()
+  expect(panel.panel.value).not.toBeNull()
+  expect(pages).toEqual([undefined])
+})
+it('warns above an open deliberation as soon as its room is shared with an external network', async () => {
+  let more = {}
+  const w = await open(radio([room('garden', 'local', 'local'), room('council', studio, 'internal')], {}, { ...panelAnswers(),
+    network_list: { ok: true, networks: [network(studio, 'studio', 'internal'), network(library, 'library', 'external')] },
+    deliberation_state: request => request?.networks ? { ...fixture('47-deliberation_state'), room_network: studio } : { ok: false, error: 'no such room' },
+    read: () => ({ ok: true, messages: [], room_network: studio, room_scope: 'internal', ...more }) }), 'council')
+  expect(w.find('.alert-warning').exists()).toBe(false)
+  more = { room_shared_with: library }; await tick()
+  expect(w.find('.alert-warning').exists()).toBe(true)
+})
+it('comes round to every network’s deliberations where one has very many open', async () => {
+  const open = fixture('47-deliberation_state')
+  const many = Array.from({ length: 450 }, (_, i) => room(`a${i}`, makers, 'external'))
+  let list!: ReturnType<typeof usePanelList>
+  mounted.push(mount({ setup() { list = usePanelList(radio([...many, room('council', library, 'external')], {}, {
+    deliberation_state: request => ({ ...open, room_network: request?.room === 'council' ? library : makers }) })); return () => null } })); await flushPromises()
+  for (let i = 0; i < 3; i++) await tick()
+  expect(list.listed.value.map(item => item.id)).toContain('council')
+}, 30_000)
+it('sets Radio’s note about an event on a line of its own', async () => {
+  const w = await open(radio([room('garden', 'local', 'local'), room('swap', makers, 'external')], { swap: [post(1, 'mood: ok', { kind: 'status_set', author: { kind: 'human', name: 'sam' }, note: 'Different messages.' })] }), 'swap')
+  expect(w.get('.chat-bubbles .text-center > div:last-child').text()).toBe('Different messages.')
 })

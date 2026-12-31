@@ -22,6 +22,7 @@ const { listed, networks, networksError, more, loading, error, now } = usePanelL
     <div class="empty-icon"><IconScale class="icon" /></div>
     <p class="empty-title">No {{ words.deliberations.toLowerCase() }} yet</p>
     <p v-if="networksError !== null" class="text-danger" role="alert">Your networks' {{ words.deliberations.toLowerCase() }} can't be read now: {{ networksError }}</p>
+    <p v-if="more" class="text-secondary" role="status">A network has more rooms than this screen lists, so some {{ words.deliberations.toLowerCase() }} may be left out.</p>
     <p class="empty-subtitle text-secondary">A {{ words.deliberation.toLowerCase() }} appears here when an app asks several assistants one question.</p>
   </div></div></div>
   <div v-else class="card">

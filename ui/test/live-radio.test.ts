@@ -137,7 +137,8 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     await until(() => {
       expect(wrapper.get('.chat-bubble').text()).toContain('Bean seeds here')
       expect(wrapper.get('.chat-bubble .font-monospace').text()).toMatch(/^[0-9a-f]{16}$/)
-      expect(wrapper.get('.card-body.border-bottom .badge').text()).toMatch(/^mood · Ready · juniper · helper · .*[0-9a-f]{16}/)
+      expect(wrapper.get('.card-body.border-bottom .badge').text()).toBe('mood · Ready · juniper · helper')
+      expect(wrapper.get('.card-body.border-bottom .font-monospace').text()).toMatch(/^[0-9a-f]{16}$/)
     })
     expect(wrapper.get('.col-lg-8 .card-header').text()).toContain('grove · relay only')
     expect(wrapper.find('textarea').exists()).toBe(false)

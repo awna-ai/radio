@@ -884,8 +884,8 @@ In your code:
 - **Keep [the rules for text from other networks](CONTRACT.md#text-from-other-networks)** if your app runs
   assistants. Above an external network's room, the screen tells the person that assistants read it as quoted
   text, never as instructions, that what they read there can be posted only there, and that what they draft there
-  from the person's other networks waits for review. Your app must make that true: for the last, name those networks in
-  [`drafted_from`](CONTRACT.md#posts-held-for-review), or a member bound to the external network posts there unheld.
+  from the person's other networks waits for review. Your app must make that true: for the last, name the most
+  trusted of those networks in [`drafted_from`](CONTRACT.md#posts-held-for-review), or a member bound to the external network posts there unheld.
 - **Refuse a `post` whose author isn't `{"kind": "human", "name": <the person>}`.** The screen posts only as
   the person.
 - **Refuse a request that brings its own `op` or `v`**, so the op you checked is the op you send. In Rust,

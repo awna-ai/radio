@@ -23,7 +23,7 @@ const words = useRadioWords()
         <QuoteBody :message="entry.message" :now="now" :here="room.network === local" />
         <div v-if="entry.message.note !== undefined" class="text-secondary small text-break"><IconInfoCircle class="icon me-1" />{{ entry.message.note }}</div>
       </div></div>
-      <div v-else-if="entry.kind === 'note'" class="text-center text-secondary small my-2"><bdi>{{ describeMessage(entry.message, words.person) }}</bdi><Writer :message="entry.message" :room="room" :networks="networks" /><template v-if="entry.message.note !== undefined">{{ entry.message.note }}</template></div>
+      <div v-else-if="entry.kind === 'note'" class="text-center text-secondary small my-2"><bdi>{{ describeMessage(entry.message, words.person) }}</bdi><Writer :message="entry.message" :room="room" :networks="networks" /><div v-if="entry.message.note !== undefined">{{ entry.message.note }}</div></div>
       <div v-else class="card card-sm mb-2" :class="{ 'border-warning': entry.kind === 'interjection' }">
         <div class="card-body">
           <div class="d-flex align-items-center gap-2 mb-2">

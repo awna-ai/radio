@@ -91,8 +91,8 @@ export async function readRooms(transport: RadioTransport): Promise<Room[]> {
   await walkRooms(transport, false, 10, page => { rooms.push(...page) })
   return rooms
 }
-/** Hands each page of rooms to `take`, and says whether there were more pages than it may read. */
-async function walkRooms(transport: RadioTransport, networks: boolean, pages: number, take: (page: Room[]) => void): Promise<{ more: boolean }> {
+/** Hands each page of rooms to `take` until it answers true, and says whether there were more pages than it may read. */
+async function walkRooms(transport: RadioTransport, networks: boolean, pages: number, take: (page: Room[]) => boolean | void): Promise<{ more: boolean }> {
   let after: string | undefined
   for (let page = 0; page < pages; page++) {
     const answer = await callRadio(transport, 'list_rooms', { limit: 500, ...(after === undefined ? {} : { after }), ...(networks ? { networks } : {}) })
@@ -106,7 +106,7 @@ async function walkRooms(transport: RadioTransport, networks: boolean, pages: nu
         network: networks ? room.network as string : local, scope: networks ? room.scope as string : local,
         ...(room.shared_with === undefined ? {} : { sharedWith: room.shared_with }) }
     })
-    take(rooms)
+    if (take(rooms)) return { more: false }
     if (answer.rooms.length !== 500) return { more: false }
     after = rooms[rooms.length - 1]!.id
   }
@@ -115,7 +115,10 @@ async function walkRooms(transport: RadioTransport, networks: boolean, pages: nu
 /** One room as the list has it, wherever the list has it. */
 export async function findRoom(transport: RadioTransport, id: string, network: string): Promise<Room | undefined> {
   let found: Room | undefined
-  await walkRooms(transport, network !== local, network === local ? 10 : networkPages, page => { found ??= page.find(room => room.id === id && room.network === network) })
+  await walkRooms(transport, network !== local, network === local ? 10 : networkPages, page => {
+    found = page.find(room => room.id === id && room.network === network)
+    return found !== undefined
+  })
   return found
 }
 

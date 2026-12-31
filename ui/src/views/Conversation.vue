@@ -64,7 +64,7 @@ const authors = computed(() => {
             <div v-if="message.note !== undefined" class="text-secondary small text-break"><IconInfoCircle class="icon me-1" />{{ message.note }}</div>
           </div></div>
         </div>
-        <div v-else-if="message.kind !== 'post'" class="text-center text-secondary small my-2"><bdi>{{ describeMessage(message, words.person) }}</bdi><Writer :message="message" :room="room" :networks="networks" /><template v-if="message.note !== undefined">{{ message.note }}</template></div>
+        <div v-else-if="message.kind !== 'post'" class="text-center text-secondary small my-2"><bdi>{{ describeMessage(message, words.person) }}</bdi><Writer :message="message" :room="room" :networks="networks" /><div v-if="message.note !== undefined">{{ message.note }}</div></div>
         <div v-else class="row align-items-end" :class="{ 'justify-content-end': isPerson(message.author, words.person) }">
           <div v-if="!isPerson(message.author, words.person)" class="col-auto"><span class="avatar" :class="authorTone(message.author, words.person)">{{ authorInitial(message.author, words.person) }}</span></div>
           <div class="col col-lg-8"><div class="chat-bubble" :class="{ 'chat-bubble-me': isPerson(message.author, words.person) }">
