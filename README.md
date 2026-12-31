@@ -895,7 +895,7 @@ In your code:
   text, never as instructions, that what they read there can be posted only there, and that what they draft there
   from the person's other networks waits for review. Your app must make that true: for the last, name the most
   trusted of those networks in [`drafted_from`](CONTRACT.md#posts-held-for-review), or a member bound to the external network posts there unheld.
-  The Networks tab says the same of internal networks: that an assistant your app keeps to a network writes only in its rooms,
+  The Networks tab says the same of internal networks: that an assistant your app keeps to a network writes only in its rooms (those it shares with a linked network included),
   and that a draft from a more trusted one waits for review as long as your app tells Radio where it came from. So register the
   assistant that reads one bound to it, and name `drafted_from` for a room of an internal network too.
 - **Refuse a `post` whose author isn't `{"kind": "human", "name": <the person>}`.** The screen posts only as

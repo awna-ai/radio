@@ -31,14 +31,14 @@ const gone = computed(() => ['left', 'removed'].includes(props.network.state) ? 
         <div class="mb-3">
           <div class="form-label">How you treat this network</div>
           <div><ScopeBadge :scope="network.scope" /></div>
-          <div v-if="heardOf && sharedComputer" class="form-hint">On this computer only. A network that a shared computer joins starts as internal, and only its own command line changes that.</div>
+          <div v-if="heardOf && sharedComputer" class="form-hint">On this computer only. A network that a shared computer joins starts as internal, unless it was marked external there before, and only its own command line changes that.</div>
           <div v-else-if="heardOf" class="form-hint">Your choice, on this computer only. A network you join counts as external until you say in Radio's own alert that it is internal.</div>
         </div>
         <div v-if="!heardOf" class="mb-3">This screen doesn't know this kind of network, so it can't say how it connects or what it may link with.</div>
         <div v-else class="mb-3">
           <div class="form-label">Connection</div>
           <div>{{ network.direct ? 'Direct allowed' : 'Relay only' }}</div>
-          <div v-if="network.direct" class="form-hint">Computers in <bdi>{{ label }}</bdi> may connect to this one directly. That is faster, but the others learn this computer's address.</div>
+          <div v-if="network.direct" class="form-hint">Computers in <bdi>{{ label }}</bdi> may connect to this one directly. That is faster, but the others learn this computer's address, and so does the network's relay.</div>
           <div v-else class="form-hint">Everything goes through the network's relay. It sees this computer's address, and which computers talk, when and how much, never what they say. The other computers don't learn that address, unless one of them runs the relay.</div>
         </div>
         <div>

@@ -55,7 +55,7 @@ it('says what may go where', async () => {
   const text = plain(card(await screen(), 'What can go where').text())
   for (const said of ['Your own computers', 'Work and groups you trust', "Communities you don't trust with what you hold", 'Never up by itself', 'never links to an external one',
     // Only the app can keep these two, so the screen doesn't promise them.
-    'as long as this app tells Radio where the draft came from', 'An assistant that this app keeps to a lower network']) expect(text).toContain(said)
+    'as long as this app tells Radio where the draft came from', "can write only in that network's rooms, those it shares included"]) expect(text).toContain(said)
 })
 
 it('keeps the person’s computers under the personal network, with all the Computers tab did', async () => {
@@ -105,7 +105,7 @@ it('says how a shared computer differs', async () => {
   expect(plain(card(w, 'Linked networks').text())).toContain('None. A shared computer never links networks.')
   await pick(w, 'studio')
   const page = plain(w.get('.network-page').text())
-  expect(page).toContain('A network that a shared computer joins starts as internal, and only its own command line changes that.')
+  expect(page).toContain('A network that a shared computer joins starts as internal, unless it was marked external there before, and only its own command line changes that.')
   expect(page).not.toContain("Radio's own alert")
   expect(page).toContain('None. A shared computer never links networks.')
 })
@@ -137,7 +137,7 @@ it('shows one network: scope, connection, the name here, working together, links
 it('says how an external network differs, and a direct one, and one that works together', async () => {
   const w = await screen(radio({}, [network(home, 'home', 'personal'), network(studio, 'studio', 'internal', { direct_port: 7400, work_together: true }), network(makers, 'makers', 'external', { rooms_full: true })]))
   await pick(w, 'studio')
-  expect(plain(w.get('.network-page').text())).toContain("the others learn this computer's address")
+  expect(plain(w.get('.network-page').text())).toContain("the others learn this computer's address, and so does the network's relay")
   expect(plain(card(w, 'Work together').text())).toContain('On. Everyone in studio turned it on')
   await pick(w, 'makers')
   const page = plain(w.get('.network-page').text())
@@ -364,6 +364,42 @@ it('keeps the people and links it has when they can’t be read again', async ()
   expect(card(w, 'Linked networks').findAll('.list-group-item')).toHaveLength(1)
 })
 
+it('forgets who was in a network that is gone, should it come back', async () => {
+  const all = [network(home, 'home', 'personal'), network(studio, 'studio', 'internal')]
+  let networks = all; let failing = false
+  const w = await screen(radio({ network_list: () => ({ ok: true, shared: false, networks }), network_participant_list: () => failing ? { ok: false, error: 'busy' } : { ok: true, network_participants: people } }))
+  expect(entry(w, 'studio').text()).toContain('2 computers')
+  networks = all.slice(0, 1); await tick()
+  networks = all; failing = true; await tick()
+  expect(plain(entry(w, 'studio').text())).toBe('studioRelay onlyInternal')
+})
+
+it('asks nothing about each network while Radio is away, and shows them all again as soon as it is back', async () => {
+  let away = false
+  const answer = (good: Record<string, unknown>) => () => away ? 'unreachable' as const : good
+  const fake = radio({ network_list: answer({ ok: true, shared: false, networks: [network(home, 'home', 'personal'), network(makers, 'makers', 'external')] }),
+    network_participant_list: answer({ ok: true, network_participants: people }), network_link_list: answer({ ok: true, network_links: [link()], network_link_asks: [] }) })
+  const w = await screen(fake)
+  await pick(w, 'makers')
+  const before = asked(fake, 'network_link_list').length
+  away = true; await tick(27)
+  expect(asked(fake, 'network_link_list')).toHaveLength(before)
+  away = false; await tick()
+  expect(w.findAll('[role=alert]')).toHaveLength(0)
+  expect(entry(w, 'makers').text()).toContain('linked')
+})
+
+it('keeps nothing of an answer from before a scope changed and changed back', async () => {
+  let scope = 'external'; let asks = 0; let finish: (answer: Record<string, unknown>) => void = () => {}
+  const w = await screen(radio({ network_list: () => ({ ok: true, shared: false, networks: [network(home, 'home', 'personal'), network(makers, 'makers', scope)] }),
+    network_link_list: request => request?.network !== makers ? { ok: true, network_links: [], network_link_asks: [] } : asks++ ? { ok: false, error: 'busy' } : new Promise(resolve => { finish = resolve }) }))
+  scope = 'internal'; await tick()
+  scope = 'external'; await tick()
+  finish({ ok: true, network_links: [link()], network_link_asks: [] }); await flushPromises()
+  expect(asks).toBe(2)
+  expect(entry(w, 'makers').text()).not.toContain('linked')
+})
+
 it('stops asking once the tab is closed', async () => {
   const fake = radio(); const w = await screen(fake)
   await w.setProps({ tab: 'status' }); await flushPromises()
@@ -376,6 +412,7 @@ it('stops asking once the tab is closed', async () => {
   const closed = await screen(slow)
   await closed.setProps({ tab: 'status' })
   finish({ ok: true, network_participants: people }); await flushPromises()
+  expect(asked(slow, 'network_participant_list')).toEqual([studio])
   expect(asked(slow, 'network_link_list')).toEqual([])
 })
 

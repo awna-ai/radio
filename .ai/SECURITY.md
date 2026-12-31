@@ -1875,8 +1875,8 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
 - The screen's Networks view only reads, but for the person's own computers (below). It sends `network_list` every five seconds. It sends `network_participant_list`
   for each internal and external network this computer is a member of, and `network_link_list` for those and the personal one: once a minute, when the person opens the
   network, and when any network's scope or state changes, never when only another member changed something such as working together. One it couldn't read it asks for
-  again after 5, 10, 20 and 40 seconds, then once a minute. Networks are read one after another, but the one the person opens at once, and while an answer is slow the
-  next poll goes on with the others. It reads at most 10 pages of 1,000 computers of each network and draws 50 at a time, and it says when there may be more. It asks nothing about a
+  again after 5, 10, 20 and 40 seconds, then once a minute. Networks are read one after another, but the one the person opens at once, and each poll goes on with those
+  not being read, so at most one read of each runs at a time. While the list can't be read, it asks nothing more. It reads at most 10 pages of 1,000 computers of each network and draws 50 at a time, and it says when there may be more. It asks nothing about a
   network this computer left or was removed from, nor about a shared computer's later personal ones. A computer's name there stands in quotes it can't close, with its
   fingerprint, and *unverified* unless it is vouched for. A linked network's name is its founder's own word, so it stands in quotes too, with the start of its id and
   its founder's fingerprint. It goes by the name the person knows only when the link counts here and this computer is a member of that network: any other link may

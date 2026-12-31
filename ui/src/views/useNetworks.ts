@@ -22,6 +22,8 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
   const reading = new Set<string>()
   /** Each network with its scope and state. Whether a link counts goes by the scopes of both networks, so one change can change another network's links. */
   let marks = ''
+  /** How often they changed. */
+  let changes = 0
   let polls = 0
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -40,7 +42,7 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
     if (reading.has(network.id)) return
     reading.add(network.id)
     for (const half of due(network)) {
-      const from = marks
+      const from = changes
       const failed = next[half].get(network.id)?.failed ?? 0
       let answer: Partial<NetworkDetail>
       let again = { at: detailsEach, failed: 0 }
@@ -53,7 +55,7 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
         again = { at: Math.min(2 ** failed, detailsEach), failed: failed + 1 }
       }
       // An answer from before a scope or a state changed may be wrong by now.
-      if (stopped || marks !== from) break
+      if (stopped || changes !== from) break
       next[half].set(network.id, { ...again, at: polls + again.at })
       details.value.set(network.id, { ...(details.value.get(network.id) ?? { more: false, peopleError: null, linksError: null }), ...answer })
     }
@@ -80,18 +82,19 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
       if (!shown.value) selected.value = null
       const now = JSON.stringify(list.networks.map(({ id, scope, state }) => [id, scope, state]))
       if (now !== marks) {
-        const first = marks === ''
         marks = now
+        changes++
         next.people.clear(); next.links.clear()
         for (const [id, detail] of details.value) {
           if (list.networks.some(network => network.id === id)) details.value.set(id, { ...detail, links: undefined })
           else details.value.delete(id)
         }
-        if (!first) changed()
+        if (changes > 1) changed()
       }
+      // Not while the list can't be read: every network would fail too, and then wait longer than the list does.
+      void readDue()
     } catch (reason) { if (!stopped) error.value = reason as RadioError }
     finally { if (!stopped) timer = setTimeout(poll, 5000) }
-    void readDue()
   }
   function select(id: string | null): void {
     if (id === selected.value) return
