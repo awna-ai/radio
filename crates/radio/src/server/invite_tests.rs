@@ -269,10 +269,12 @@ fn one_who_may_not_come_in_keeps_everybody_out() {
     assert_eq!(listed(&mut server, "garden"), Ok(vec![opener]));
 }
 
+type Change = fn(&mut Server, &str, &radio_link::SecretKey);
+
 /// What the person said yes to must still be so when it is done.
 #[test]
 fn a_yes_counts_only_for_what_was_asked() {
-    let changes: [(&str, fn(&mut Server, &str, &radio_link::SecretKey), &str); 6] = [
+    let changes: [(&str, Change, &str); 6] = [
         (
             "a name",
             |server, network, cedar| put_name(server, network, cedar, "Sam Ortiz"),
