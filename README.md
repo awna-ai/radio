@@ -924,8 +924,9 @@ In your code:
   ask nobody. On the computer of a network's founder, a script that gets into your page could drop the asks that wait and end every
   link of that network, for everyone in both networks; the rooms they share are then read only. It can't link them again by
   itself. If you would rather not allow that, refuse those two: the screen then says that Radio refused, and the person
-  uses `radio network link` in a terminal. With the other three it can make Radio ask about links and marks that the person never chose,
-  and fill the places where such questions wait. Only refusing those three as well stops that.
+  uses `radio network link` in a terminal. With the other three it can make Radio ask about links and marks that the person never chose.
+  Only refusing those three as well stops that. Radio's other questions wait in the same 16 places, so every op here that asks
+  the person takes from them.
 - **Refuse a `quote_post` whose `from_network` isn't a string, or without exactly one of `messages`, a list of numbers, and `result`,
   which is only ever `true`.** Radio reads `null`, and `false` for `result`, as left out, and with neither of the two it
   brings in every post of the room. Forward the op only from protocol minor 66.
@@ -935,10 +936,12 @@ In your code:
   Nothing goes into an internal network, and no assistant is served a quote's text, before the person says yes in Radio's own
   alert, which shows it whole. If you would rather not allow that, refuse the op: the screen then says that Radio refused.
 - **Know what `network_join` lets your page do.** An `rj1.` code makes this computer one of the computers of whoever made
-  the code, with nobody asked, while it is in no personal network yet. From then on their computers can read what is written in that network's rooms, their
+  the code, with nobody asked, whenever it is in no personal network. From then on their computers can read what is written in that network's rooms, their
   apps may send files and messages here and have your app run work here, and rooms this computer kept from that network go to them. All that the other
   ops put unasked into the person's own network then goes to them too, a quote from an internal network's room included. So a script that gets
-  into your page could hand this computer to a stranger. Before you forward such a code, ask the person in your app's own
+  into your page could hand this computer to a stranger. Being in a personal network protects this computer only while your app refuses
+  a `network_leave` of that network (below): a script that may send both can leave it first, at once where Radio has no alert, and elsewhere after one
+  yes to an alert that says nothing of the join. Before you forward such a code, ask the person in your app's own
   dialog, in words from your own code, never from the page. Or refuse it: the screen then says that Radio refused. An `rn1.` code joins an internal or external network,
   only through relays the person marked as theirs, and sends it the `name`. It counts as external until the person says in Radio's own
   alert that it is internal, but only from protocol minor 71: an older Radio takes it as internal with nobody asked, so forward the op only from there.
@@ -983,7 +986,7 @@ In your code:
 - **Answer only the window that shows this screen**, and never one that can show a page from the web. A web
   page that reaches these ops can read the person's rooms, post as them and add its own computer.
 - **Think about asking the person again**, in your app's own dialog, before `computer_accept`,
-  `computer_trust`, `computer_remove`, `code_create` and `network_join`.
+  `computer_trust`, `computer_remove`, `code_create`, `network_join`, `network_link_decline` and `network_link_unlink`.
 
 **4. Add what your app can do for it.** Each of these is optional:
 
