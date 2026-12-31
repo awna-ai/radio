@@ -8,10 +8,12 @@ export interface AskedStep { step: 'approve' | 'decline'; text: string; poster: 
 export function useReview(held: Ref<HeldWrite[]>) {
   const reviewing = ref<string | null>(null)
   const edits = ref(new Map<string, string>())
+  /** Who posts each, by `Review.vue`'s `posterKey`; none, or null, is the person. */
+  const posters = ref(new Map<string, string | null>())
   const steps = ref(new Map<string, AskedStep>())
   const review = computed(() => held.value.find(item => item.id === reviewing.value) ?? null)
   /** It stopped waiting while the person looked at it. Radio tells no app why. */
   const settled = computed(() => reviewing.value !== null && review.value === null)
   function asked(id: string, step: AskedStep): void { steps.value.set(id, step) }
-  return { reviewing, review, settled, edits, steps, asked }
+  return { reviewing, review, settled, edits, posters, steps, asked }
 }

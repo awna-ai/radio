@@ -867,7 +867,7 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `post` | `room`, `author`, `body`, `networks`, `network` | posts as the person. For a network's room it sends both `networks` and `network`, the network the person chose |
 | `quote_post` | `from`, `from_network`, `messages`, `result`, `room`, `network`, `author`, `note`, `assistants_may_read` | brings messages the person chose, or a deliberation's result, from a room that isn't their own into a room they trust more, as a quote posted by the person. It always names the network of the room they come from, and that of the room they go into when that isn't one of this computer's own |
 | `outbox_list` | none | lists what members wrote that [waits for the person's review](CONTRACT.md#posts-held-for-review), with the exact text, who drafted it, from which network and for which room, and what the app that sent it said of its leak check, which Radio doesn't check. Drafts of other apps' members are listed too |
-| `outbox_approve` | `id`, `body`, `leak_check`, `as` | asks to send one of those. `body` and `leak_check` go together, only when the person changed the text; `as` is the person, or one of your members bound to that network. Radio asks the person in its own alert |
+| `outbox_approve` | `id`, `body`, `leak_check`, `as` | asks to send one of those. `body` and `leak_check` go together, only when the person changed the text; `as` is the person, or one of your members bound to that network, or to the linked one of a shared room. Radio asks the person in its own alert |
 | `outbox_decline` | `id` | asks to drop one, in the same alert |
 | `deliberation_state` | `room`, `networks` | shows a deliberation's seats, rounds and time box |
 | `deliberation_result` | `room`, `networks` | shows what the seats agreed on |
@@ -916,8 +916,9 @@ In your code:
   drafted from the person's most private networks. `outbox_approve` and `outbox_decline` change nothing until the person says yes in Radio's own
   alert, which shows the exact text, the room, the network and who it is sent as, but not what the leak check said. Forward those two only from protocol minor 41: an older Radio sends or drops a
   draft when asked, with no alert. Refuse an `outbox_approve` with only one of `body` and `leak_check`, and one whose `as` is neither
-  `{"kind": "human", "name": <the person>}` nor one of your members that is bound to that network; a turn, a new room and a new deliberation come without `as`. The page's `leak_check` is
-  only the page's word: when a `body` comes with it, run your leak check on that `body` in your own code, and send Radio that answer in its place.
+  `{"kind": "human", "name": <the person>}` nor one of your members that is bound to that network or, in a shared room, to the linked one; a turn, a new room and a new deliberation come without `as`. The page's `leak_check` is
+  only the page's word: when a `body` comes with it, run your leak check on that `body` in your own code, and refuse the request when
+  yours finds something and the page's word is `passed`: Radio takes either word, and its alert doesn't show it.
 - **Refuse a request that brings its own `op` or `v`**, so the op you checked is the op you send. In Rust,
   `radio_client::call_json` does this for you.
 - **Answer only the window that shows this screen**, and never one that can show a page from the web. A web

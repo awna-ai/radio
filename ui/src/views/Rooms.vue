@@ -28,7 +28,7 @@ const words = useRadioWords()
 const creating = ref(false)
 const { drafts, asks, own, retryOwn, listed, groups, networks, networksError, more, openRoom, messages, outbox, note, status, loading, error, conversationError, now, select, sent, opened } = useRooms(radioTransport.useBackend(), () => words.person)
 const { held, heldError } = useHeld(radioTransport.useBackend(), now)
-const { reviewing, review, settled, edits, steps, asked } = useReview(held)
+const { reviewing, review, settled, edits, posters, steps, asked } = useReview(held)
 /** Opens a held write above the room it goes to, where the list has that room. */
 function openReview(id: string): void {
   reviewing.value = id
@@ -118,8 +118,8 @@ watch(now, async () => {
     </div>
     <div class="col-12 col-lg-8">
       <Review v-if="review" :key="review.id" :held="review" :rooms="listed" :networks="networks" :own="own.get(review.network)" :members="members ?? []" :now="now" :asked="steps.get(review.id)" :on-leak-check="onLeakCheck" :on-asked="asked"
-              :text="edits.get(review.id) ?? review.body" @update:text="edits.set(review.id, $event)" />
-      <div v-else-if="settled" class="alert alert-info" role="status">That no longer waits for your review: it was approved or declined, or its network's rooms were deleted here.</div>
+              :text="edits.get(review.id) ?? review.body" @update:text="edits.set(review.id, $event)" :poster="posters.get(review.id) ?? null" @update:poster="posters.set(review.id, $event)" />
+      <div v-else-if="settled" class="alert alert-info" role="status">That no longer waits for your review: it was approved, declined or already sent, or Radio no longer keeps its room.</div>
       <OutsideAlert v-if="openRoom" :room="openRoom" :networks="networks" />
       <PickMessages v-if="openRoom && picks !== null" v-model="picks" :room="openRoom" :networks="networks" :messages="messages" :now="now" @bring="bring(picks, false)" @done="picks = null">
         <div v-if="conversationError" class="alert alert-danger" role="alert">{{ conversationError }}</div>

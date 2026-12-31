@@ -29,6 +29,8 @@ const props = defineProps<{
 }>()
 /** The text as the person has it, kept by the view. */
 const text = defineModel<string>('text', { required: true })
+/** Who posts it, by `posterKey`, or null for the person. Kept by the view too. */
+const poster = defineModel<string | null>('poster', { required: true })
 const transport = radioTransport.useBackend()
 const words = useRadioWords()
 const textId = useId()
@@ -42,8 +44,6 @@ const checkTime = 60_000
 const error = ref<string | null>(null)
 /** The edited text the app's leak check flagged, which goes only once the person approves that very text again. */
 const flagged = ref<string | null>(null)
-/** Who posts it, by `posterKey`, or null for the person. */
-const poster = ref<string | null>(null)
 const place = computed(() => ({ network: props.held.network, scope: props.networks.find(item => item.id === props.held.network)?.scope ?? 'unknown', sharedWith: props.held.sharedWith }))
 const to = computed(() => networkLabel(props.held.network, props.networks))
 const from = computed(() => props.held.draftedFrom)
@@ -102,7 +102,8 @@ async function approve(): Promise<void> {
     let leakCheck: LeakCheck | null = null
     if (edited.value) {
       leakCheck = flagged.value === body ? 'flagged' : await check(body)
-      if (mine !== run) return
+      // The app can take the picked member back meanwhile.
+      if (mine !== run || gone.value) return
       if (leakCheck === null) { error.value = "The leak check couldn't be run, so nothing was asked or sent."; return }
       if (leakCheck === 'flagged' && flagged.value !== body) { flagged.value = body; return }
     }
@@ -170,7 +171,7 @@ async function decline(): Promise<void> {
         <button type="button" class="btn btn-primary" :disabled="disabled" @click="approve"><IconCheck class="icon me-1" />{{ flagged !== null ? 'Approve it anyway' : opensRoom(held) ? 'Approve and open' : 'Approve and post' }}</button>
       </div>
       <AskedNote v-if="waits">{{ asked?.step === 'decline' ? 'It keeps waiting here until you choose Decline there.' : 'Nothing goes until you choose Approve there.' }} If you did and it still waits here, Status and log says why.</AskedNote>
-      <div v-else-if="asked" class="alert alert-info mt-2 mb-0" role="status">Radio may still ask you in its own alert about this as it was before you changed it. Choose Cancel there first, then approve it here.</div>
+      <div v-else-if="asked" class="alert alert-info mt-2 mb-0" role="status">Radio may still ask you in its own alert about this as it was before you changed it. Choose Cancel there before you go on here.</div>
       <div v-if="error" class="invalid-feedback d-block text-break">{{ error }}</div>
     </div>
   </div>

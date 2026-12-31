@@ -13,7 +13,7 @@ const items = computed(() => props.outside.filter(item => roomKey(item.from) ===
   const room = props.rooms.find(item => item.key === key)
   const held = props.held.filter(item => heldKey(item) === key)
   return { key, room, held, title: room?.title ?? (held[0] ? heldTitle(held[0], props.rooms) : to.id),
-    place: { network: to.network, scope: props.networks.find(item => item.id === to.network)?.scope ?? 'unknown', sharedWith: room?.sharedWith } }
+    place: { network: to.network, scope: props.networks.find(item => item.id === to.network)?.scope ?? 'unknown', sharedWith: room ? room.sharedWith : held[0]?.sharedWith } }
 }))
 </script>
 
