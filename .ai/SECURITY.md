@@ -182,7 +182,8 @@ row. The next `network_join` for that network sweeps them and asks with a new jo
 needs a new code if the old one had one use left. This fails closed and affects availability only.
 The legacy `join` op is still personal only; it must be gated the same way once it can join a non-personal network.
 Unmarking after a join revokes nothing: neither member-link reconciliation nor restart gates the
-stored relays. This stays open; today only a founder's own `network_relay_*` ops store a newer record.
+stored relays. This stays open. A member's computer also stores a newer record that reaches it, with no check of the marks, so a relay the
+founder adds after the join is used unmarked: the check that N10 asks for when a record changes isn't built.
 Every gate call must use the index store (`fleet.db`), whose marks are the ones this computer uses.
 The founder's `network_relay_add` is not gated because she typed the relay and holds its token.
 A founder made by a recovery record means any founder store that joined or whose stored record's
