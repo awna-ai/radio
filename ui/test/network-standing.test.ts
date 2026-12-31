@@ -29,7 +29,7 @@ function radio(overrides: Overrides = {}, rows: Row[] = [network(home, 'home', '
     network_link_list: { ok: true, network_links: [], network_link_asks: [] },
     network_left_list: () => ({ ok: true, left_networks: state.left }),
     network_scope_set: asking, network_direct_set: asking, network_work_together_set: asking, network_left_delete: asking,
-    network_name_set: request => { state.name = String(request?.name).trim(); return { ok: true, network_participant: own(state.name) } },
+    network_name_set: asking, network_leave: asking, network_forget: asking,
     ...overrides,
   })
   const change = (at: string, extra: Record<string, unknown>) => { state.rows = state.rows.map(row => row.id === at ? { ...row, ...extra } : row) }
@@ -285,49 +285,67 @@ describe('Work together', () => {
 })
 
 describe('this computer’s name in a network', () => {
-  it('changes it, shows the name Radio answers, and reads the people again', async () => {
+  /** Asks for `name`, as the person does in the form. */
+  async function give(w: Screen, name: string) { await page(w).get('input').setValue(name); await page(w).get('form').trigger('submit'); await flushPromises() }
+
+  it('asks Radio, says so until the name shows, and changes nothing by itself', async () => {
     const fake = radio()
     const w = await screen(fake, 'studio')
-    const before = sent(fake, 'network_participant_list').length
     await press(w, 'Change name')
-    const input = page(w).get('input')
-    expect((input.element as HTMLInputElement).value).toBe('Jordan')
-    await input.setValue('  Jo  ')
-    await page(w).get('form').trigger('submit'); await flushPromises()
-    expect(sent(fake, 'network_name_set')).toEqual([{ network: studio, name: '  Jo  ' }])
+    expect((page(w).get('input').element as HTMLInputElement).value).toBe('Jordan')
+    await give(w, '  Jo   Ann  ')
+    expect(sent(fake, 'network_name_set')).toEqual([{ network: studio, name: '  Jo   Ann  ' }])
     expect(page(w).find('form').exists()).toBe(false)
-    expect(says(w)).toContain('“Jo”')
-    expect(says(w)).not.toContain('“Jordan”')
-    expect(sent(fake, 'network_participant_list').length).toBeGreaterThan(before)
+    const note = () => plain(page(w).get('[role=status]').text())
+    expect(note()).toContain('Radio asks you about this in its own alert')
+    expect(note()).toContain('It stays “Jordan” until you choose Change there.')
+    await tick(3)
+    expect(note()).toContain('It stays “Jordan”')
+    expect(says(w)).not.toContain('Jo Ann')
+    fake.state.name = 'Jo Ann'
+    await tick()
+    expect(says(w)).toContain('“Jo Ann”')
+    expect(page(w).find('[role=status]').exists()).toBe(false)
   })
 
-  it('shows the new name also where the list can’t be read again', async () => {
-    let fails = false
-    const fake = radio({ network_participant_list: () => fails ? refuse('the network store is busy') : { ok: true, network_participants: [own('Jordan', { vouched_by: id('1') })] } })
+  it('looks for the name with each poll only while Radio asks about it', async () => {
+    const fake = radio()
     const w = await screen(fake, 'studio')
-    fails = true
+    const reads = () => sent(fake, 'network_participant_list').filter(request => request?.network === studio).length
+    const before = reads()
+    await tick(3)
+    expect(reads()).toBe(before)
+    await press(w, 'Change name')
+    await give(w, 'Jo')
+    await tick(3)
+    expect(reads()).toBe(before + 3)
+    await page(w).get('[role=status] .btn-close').trigger('click')
+    await tick(3)
+    expect(reads()).toBe(before + 3)
+  })
+
+  it('takes an answer that doesn’t say it asked for no answer: an older Radio changes the name at once', async () => {
+    const w = await screen(radio({ network_name_set: { ok: true, network_participant: own('Jo') } }), 'studio')
+    await press(w, 'Change name')
+    await give(w, 'Jo')
+    expect(plain(page(w).get('.invalid-feedback').text())).toBe("Radio's answer couldn't be read. See whether anything changed before you try again.")
+    expect(page(w).find('[role=status]').exists()).toBe(false)
+    expect(page(w).find('form').exists()).toBe(true)
+  })
+
+  it('gives no name to a Radio that would take it at once', async () => {
+    const fake = radio({ about: { ok: true, about: { protocol: { major: 1, minor: 82 } } } })
+    const w = await screen(fake, 'studio')
+    await press(w, 'Change name')
+    await give(w, 'Jo')
+    expect(sent(fake, 'network_name_set')).toEqual([])
+    expect(page(w).get('.invalid-feedback').text()).toContain('too old to ask you')
+  })
+
+  it('says what a new name does to a vouch for the old one', async () => {
+    const w = await screen(radio({ network_participant_list: { ok: true, network_participants: [own('Jordan', { vouched_by: id('1') })] } }), 'studio')
     await press(w, 'Change name')
     expect(says(w)).toContain("Whoever vouched for “Jordan” hasn't vouched for the new one.")
-    await page(w).get('input').setValue('Jo')
-    await page(w).get('form').trigger('submit'); await flushPromises()
-    expect(says(w)).toContain('“Jo”')
-    expect(says(w)).not.toContain('vouched for')
-  })
-
-  it('isn’t put back by a list that was asked for before the change', async () => {
-    const waiting: ((value: Record<string, unknown>) => void)[] = []
-    let slow = false
-    const fake = radio({ network_participant_list: () => slow ? new Promise<Record<string, unknown>>(resolve => { waiting.push(resolve) }) : { ok: true, network_participants: [own(fake.state.name)] } })
-    const w = await screen(fake, 'studio')
-    slow = true
-    await tick(12)
-    expect(waiting).toHaveLength(1)
-    await press(w, 'Change name')
-    await page(w).get('input').setValue('Jo')
-    await page(w).get('form').trigger('submit'); await flushPromises()
-    slow = false
-    waiting[0]!({ ok: true, network_participants: [own('Jordan')] }); await flushPromises()
-    expect(says(w)).toContain('“Jo”')
   })
 
   it.each([[' '], ['é'.repeat(33)]])('sends no name Radio would refuse: %j', async name => {
@@ -340,25 +358,19 @@ describe('this computer’s name in a network', () => {
     expect(sent(fake, 'network_name_set')).toEqual([])
   })
 
-  it('keeps the form and says why when Radio refuses it, and Cancel closes it', async () => {
+  it('keeps the form and says why when Radio refuses it, until the person types or cancels', async () => {
     const w = await screen(radio({ network_name_set: refuse('not a display name') }), 'studio')
     await press(w, 'Change name')
-    await page(w).get('input').setValue('Jo')
-    await page(w).get('form').trigger('submit'); await flushPromises()
+    await give(w, 'Jo')
     expect(plain(page(w).get('.invalid-feedback').text())).toBe("Radio doesn't take this name. It can't hold hidden characters.")
+    await page(w).get('input').setValue('Joe')
+    expect(page(w).find('.invalid-feedback').exists()).toBe(false)
+    await give(w, 'Joe')
+    expect(page(w).find('.invalid-feedback').exists()).toBe(true)
     await press(w, 'Cancel')
     expect(page(w).find('form').exists()).toBe(false)
+    expect(page(w).find('.invalid-feedback').exists()).toBe(false)
     expect(says(w)).toContain('“Jordan”')
-  })
-
-  it('reads the name again when Radio didn’t say whether it changed it', async () => {
-    const fake = radio({ network_name_set: request => { fake.state.name = String(request?.name); return 'unreachable' } })
-    const w = await screen(fake, 'studio')
-    await press(w, 'Change name')
-    await page(w).get('input').setValue('Jo')
-    await page(w).get('form').trigger('submit'); await flushPromises()
-    expect(plain(page(w).get('.invalid-feedback').text())).toBe("Radio didn't answer, so this may have been done or not. See which before you try again.")
-    expect(says(w)).toContain('“Jo”')
   })
 
   it('takes a name of 64 bytes, and none that is longer, empty or the one it has', async () => {
@@ -366,6 +378,7 @@ describe('this computer’s name in a network', () => {
     await press(w, 'Change name')
     const closed = async (name: string) => { await page(w).get('input').setValue(name); return button(w, 'Save').attributes('disabled') !== undefined }
     expect(await closed('Jordan')).toBe(true)
+    expect(await closed(' Jordan ')).toBe(true)
     expect(await closed('é'.repeat(32))).toBe(false)
     expect(await closed('é'.repeat(32) + 'a')).toBe(true)
     expect(says(w)).toContain('That is too long for a name.')
@@ -378,149 +391,106 @@ describe('this computer’s name in a network', () => {
     const w = await screen(fake, 'studio')
     await press(w, 'Give it a name')
     expect((page(w).get('input').element as HTMLInputElement).value).toBe('')
+    await give(w, 'Jo')
+    expect(page(w).get('[role=status]').text()).toContain('It has no name there until you choose Change in the alert.')
   })
 })
 
 describe('leaving a network, and deleting what stays of it', () => {
-  it('leaves only once the person says so twice, and shows it at once', async () => {
-    const fake = radio({ network_leave: request => { fake.change(String(request?.network), { state: 'left' }); return { ok: true, delivered: 0 } } })
+  const left = [network(home, 'home', 'personal'), network(makers, 'makers', 'external', { state: 'left' })]
+
+  it('asks Radio to leave, and shows the network as left only once it is', async () => {
+    const fake = radio()
     const w = await screen(fake, 'studio')
     await press(w, 'Leave studio')
-    expect(sent(fake, 'network_leave')).toEqual([])
-    expect(says(w)).toContain('To come back you need a new code.')
-    await press(w, 'Stay')
-    expect(buttons(w)).toContain('Leave studio')
-    await press(w, 'Leave studio')
-    await press(w, 'Leave it')
     expect(sent(fake, 'network_leave')).toEqual([{ network: studio }])
-    expect(says(w)).toContain('This computer left studio, so its rooms are read only here.')
-    expect(buttons(w)).toContain('Delete studio here')
-    expect(buttons(w)).not.toContain('Delete it all')
-    await press(w, 'Delete studio here')
-    expect(button(w, 'Delete it all').attributes('disabled')).toBeUndefined()
-    expect(says(w)).not.toContain('It stays marked external')
-  })
-
-  it('says why Radio didn’t leave', async () => {
-    const w = await screen(radio({ network_leave: refuse('a relay change for this network is still running') }), 'studio')
-    await press(w, 'Leave studio')
-    await press(w, 'Leave it')
-    expect(plain(page(w).get('.invalid-feedback').text())).toBe("Radio is still telling this network's relay about a change. Try again in a moment.")
-    expect(button(w, 'Leave it').attributes('disabled')).toBeUndefined()
-  })
-
-  it('claims nothing about a leave that Radio didn’t answer: it may have happened', async () => {
-    const w = await screen(radio({ network_leave: 'unreachable' }), 'studio')
-    await press(w, 'Leave studio')
-    await press(w, 'Leave it')
-    expect(plain(page(w).get('.invalid-feedback').text())).toBe("Radio didn't answer, so this may have been done or not. See which before you try again.")
-  })
-
-  it('reads the list once more when it was asked to while it was being read', async () => {
-    const lists: ((value: Record<string, unknown>) => void)[] = []
-    const rows = [network(studio, 'studio', 'internal')]
-    let held = false
-    const fake = radio({ network_leave: { ok: true, delivered: 0 }, network_list: () => held ? new Promise<Record<string, unknown>>(resolve => { lists.push(resolve) }) : { ok: true, shared: false, networks: rows } }, rows)
-    const w = await screen(fake, 'studio')
-    await press(w, 'Leave studio')
-    held = true
-    await tick()
-    expect(lists).toHaveLength(1)
-    await press(w, 'Leave it')
-    expect(lists).toHaveLength(1)
-    lists[0]!({ ok: true, shared: false, networks: rows }); await flushPromises()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(lists).toHaveLength(2)
-    lists[1]!({ ok: true, shared: false, networks: [{ ...rows[0], state: 'left' }] }); await flushPromises()
-    expect(buttons(w)).toContain('Delete studio here')
-  })
-
-  it('takes no second leave while the list still shows the network', async () => {
-    const fake = radio({ network_leave: { ok: true, delivered: 0 } })
-    const w = await screen(fake, 'studio')
-    await press(w, 'Leave studio')
-    await press(w, 'Leave it')
-    expect(button(w, 'Leave it').attributes('disabled')).toBeDefined()
-    await press(w, 'Leave it')
-    expect(sent(fake, 'network_leave')).toHaveLength(1)
-  })
-
-  it('says so when Radio stopped part-way through a delete, after the network went from its list', async () => {
-    const fake = radio({ network_forget: () => { fake.state.rows = fake.state.rows.filter(row => row.id !== makers); return refuse('the network folder is not usable') } }, [network(home, 'home', 'personal'), network(makers, 'makers', 'external', { state: 'left' })])
-    const w = await screen(fake, 'makers')
-    await press(w, 'Delete makers here')
-    await press(w, 'Delete it all')
-    expect(w.find('.network-page').exists()).toBe(false)
-    expect(says(w)).toContain("Radio deleted the rooms of makers, but couldn't delete all of its files, so its keys may still be on this computer.")
-    await tick(2)
-    expect(says(w)).toContain("couldn't delete all of its files")
-    await w.get('[aria-label="Close"]').trigger('click')
-    expect(says(w)).not.toContain("couldn't delete all of its files")
-  })
-
-  /** A left makers whose delete Radio answers by hand, after it took the network from its list. */
-  function slowDelete() {
-    let answer!: (value: Record<string, unknown>) => void
-    const fake = radio({ network_forget: () => new Promise<Record<string, unknown>>(resolve => { answer = value => { fake.state.rows = fake.state.rows.filter(row => row.id !== makers); resolve(value) } }) },
-      [network(home, 'home', 'personal'), network(studio, 'studio', 'internal'), network(library, 'library', 'internal', { state: 'left' }), network(makers, 'makers', 'external', { state: 'left' })])
-    return { fake, answer: async (value: Record<string, unknown>) => { answer(value); await flushPromises() } }
-  }
-  const files = "couldn't delete all of its files"
-
-  it('says so also when the person looks at another network by then, until they close it or a delete is whole', async () => {
-    const { fake, answer } = slowDelete()
-    const w = await screen(fake, 'makers')
-    await press(w, 'Delete makers here')
-    await press(w, 'Delete it all')
-    await pick(w, 'studio')
-    await answer(refuse('the network folder is not usable'))
-    expect(says(w)).toContain(`Radio deleted the rooms of makers, but ${files}`)
-    await press(w, 'Leave studio')
-    await press(w, 'Leave it')
-    expect(says(w)).toContain(files)
-    await pick(w, 'library')
-    await press(w, 'Delete library here')
-    await press(w, 'Delete it all')
-    await answer({ ok: true })
-    expect(says(w)).not.toContain(files)
-  })
-
-  it('claims nothing of files when it is a leave that Radio refuses', async () => {
-    const fake = radio({ network_leave: () => { fake.state.rows = fake.state.rows.filter(row => row.id !== studio); return refuse('the network folder is not usable') } })
-    const w = await screen(fake, 'studio')
-    await press(w, 'Leave studio')
-    await press(w, 'Leave it')
-    expect(w.find('.network-page').exists()).toBe(false)
-    expect(says(w)).not.toContain(files)
-  })
-
-  it('claims nothing of a leave that ended without an answer once the list shows it', async () => {
-    let fail!: () => void
-    const fake = radio({ network_leave: () => new Promise((_, reject) => { fail = () => reject(new Error('timeout')) }) })
-    const w = await screen(fake, 'studio')
-    await press(w, 'Leave studio')
-    await press(w, 'Leave it')
+    expect(page(w).get('[role=status]').text()).toContain('This computer stays in the network until you choose Leave there.')
+    await tick(3)
+    expect(buttons(w)).toContain('Leave studio')
+    expect(page(w).find('[role=status]').exists()).toBe(true)
     fake.change(studio, { state: 'left' })
     await tick()
-    fail(); await flushPromises()
+    expect(says(w)).toContain('This computer left studio, so its rooms are read only here.')
     expect(buttons(w)).toContain('Delete studio here')
-    expect(page(w).find('.invalid-feedback').exists()).toBe(false)
+    expect(page(w).find('[role=status]').exists()).toBe(false)
+  })
+
+  it('asks Radio to delete a left network, and nothing goes before a yes', async () => {
+    const fake = radio({}, left)
+    const w = await screen(fake, 'makers')
+    expect(says(w)).toContain('To join it again, delete it first.')
+    await press(w, 'Delete makers here')
+    expect(sent(fake, 'network_forget')).toEqual([{ network: makers }])
+    expect(page(w).get('[role=status]').text()).toContain('Nothing is deleted until you choose Delete there.')
+    await tick(3)
+    expect(w.get('.network-list').text()).toContain('makers')
+    fake.state.rows = fake.state.rows.filter(row => row.id !== makers)
+    fake.state.left = [{ network: makers, rooms: 0, external: true }]
+    await tick()
+    expect(w.find('.network-page').exists()).toBe(false)
+    expect(w.get('.network-list').text()).not.toContain('makers')
+    expect(says(w)).toContain('Kept from networks that are gone')
+  })
+
+  it('forgets a delete it asked for once the network is gone, also when it is joined and left again', async () => {
+    const fake = radio({}, left)
+    const w = await screen(fake, 'makers')
+    await press(w, 'Delete makers here')
+    fake.state.rows = left.slice(0, 1)
+    await tick()
+    fake.state.rows = left
+    await tick()
+    await pick(w, 'makers')
+    expect(page(w).find('[role=status]').exists()).toBe(false)
+  })
+
+  it('goes on saying that it asked while a mark of the same network waits too', async () => {
+    const fake = radio()
+    const w = await screen(fake, 'studio')
+    await press(w, 'External')
+    await press(w, 'Leave studio')
+    expect(page(w).findAll('[role=status]')).toHaveLength(2)
+    fake.change(studio, { scope: 'external' })
+    await tick()
+    expect(page(w).findAll('[role=status]').map(item => item.text())).toEqual([expect.stringContaining('until you choose Leave there')])
+  })
+
+  it.each([
+    ['network_leave', 'Leave studio', 'a relay change for this network is still running', "Radio is still telling this network's relay about a change. Try again in a moment."],
+    ['network_leave', 'Leave studio', "this computer cannot show Radio's confirmation", "Radio can't ask you on this computer, so this changes only with the radio command, while Radio is stopped."],
+    ['network_leave', 'Leave studio', 'that change already waits for confirmation', 'Radio is asking you about this already, maybe for another choice. Answer its own alert first.'],
+  ])('says why Radio didn’t ask: %s, %s, %s', async (op, text, error, said) => {
+    const w = await screen(radio({ [op]: refuse(error) }), 'studio')
+    await press(w, text)
+    expect(plain(page(w).get('.invalid-feedback').text())).toBe(said)
+    expect(page(w).find('[role=status]').exists()).toBe(false)
+    expect(button(w, text).attributes('disabled')).toBeUndefined()
+  })
+
+  it.each([['network_leave', 'studio', 'Leave studio'], ['network_forget', 'makers', 'Delete makers here']])('takes an answer of %s that doesn’t say it asked for no answer', async (op, name, text) => {
+    const w = await screen(radio({ [op]: { ok: true, delivered: 0 } }, [...left, network(studio, 'studio', 'internal')]), name)
+    await press(w, text)
+    expect(plain(page(w).get('.invalid-feedback').text())).toBe("Radio's answer couldn't be read. See whether anything changed before you try again.")
+    expect(page(w).find('[role=status]').exists()).toBe(false)
+  })
+
+  it.each([['studio', 'Leave studio'], ['makers', 'Delete makers here']])('asks no Radio that would do it at once: %s, %s', async (name, text) => {
+    for (const about of [{ protocol: { major: 1, minor: 82 } }, { protocol: { major: 1 } }, {}, null]) {
+      const fake = radio({ about: { ok: true, about } }, [...left, network(studio, 'studio', 'internal')])
+      const w = await screen(fake, name)
+      await press(w, text)
+      expect(plain(page(w).get('.invalid-feedback').text())).toBe('This Radio is too old to ask you about this first, so nothing was changed. Restart it with a newer version.')
+      expect([...sent(fake, 'network_leave'), ...sent(fake, 'network_forget')]).toEqual([])
+    }
   })
 
   it('takes the keyboard from nobody who types elsewhere by then', async () => {
     const elsewhere = document.body.appendChild(document.createElement('input'))
     let answer!: () => void
-    const fake = radio({ network_name_set: () => new Promise<Record<string, unknown>>(resolve => { answer = () => resolve({ ok: true, network_participant: own('Jo') }) }) })
+    const fake = radio({ network_name_set: () => new Promise<Record<string, unknown>>(resolve => { answer = () => resolve({ ok: true, confirming: true }) }) })
     const w = mount(RadioScreen, { props: { words, tab: 'networks' }, attachTo: document.body, global: { provide: { [radioTransport.key as symbol]: fake } } })
     mounted.push(w); await flushPromises()
     await pick(w, 'studio')
-    await press(w, 'Leave studio')
-    elsewhere.focus()
-    fake.change(studio, { state: 'removed' })
-    await tick()
-    expect(document.activeElement).toBe(elsewhere)
-    fake.change(studio, { state: 'member' })
-    await tick()
     await press(w, 'Change name')
     await page(w).get('input').setValue('Jo')
     await page(w).get('form').trigger('submit')
@@ -531,44 +501,10 @@ describe('leaving a network, and deleting what stays of it', () => {
     elsewhere.remove()
   })
 
-  it('claims no deleted rooms while the network is still in Radio’s list', async () => {
-    const w = await screen(radio({ network_forget: refuse('the network folder is not usable') }, [network(makers, 'makers', 'external', { state: 'left' })]), 'makers')
-    await press(w, 'Delete makers here')
-    await press(w, 'Delete it all')
-    expect(plain(page(w).get('.invalid-feedback').text())).toBe('Radio refused it: the network folder is not usable')
-    expect(says(w)).not.toContain("couldn't delete all of its files")
-  })
-
-  it.each(['no such network', 'unreachable'])('claims no kept keys when a delete ends with %s and the network is gone', async answer => {
-    const fake = radio({ network_forget: () => { fake.state.rows = fake.state.rows.filter(row => row.id !== makers); if (answer === 'unreachable') throw new Error('closed'); return refuse(answer) } }, [network(home, 'home', 'personal'), network(makers, 'makers', 'external', { state: 'left' })])
-    const w = await screen(fake, 'makers')
-    await press(w, 'Delete makers here')
-    await press(w, 'Delete it all')
-    expect(w.find('.network-page').exists()).toBe(false)
-    expect(says(w)).not.toContain("couldn't delete all of its files")
-  })
-
-  it('shows which one it is when another network has the same name', async () => {
-    const w = await screen(radio({}, [network(studio, 'studio', 'internal'), network(makers, 'studio', 'external', { state: 'left' })]))
-    await pick(w, 'cccccccc')
-    await press(w, 'Delete studio (cccccccc) here')
-    expect(says(w)).toContain(`Another network has this name too. This one: External, with the id ${makers}`)
-    await pick(w, 'bbbbbbbb')
-    await press(w, 'Leave studio (bbbbbbbb)')
-    expect(says(w)).toContain(`This one: Internal, with the id ${studio}`)
-    const other = await screen(radio(), 'studio')
-    await press(other, 'Leave studio')
-    expect(says(other)).not.toContain('Another network has this name')
-  })
-
-  it('moves the keyboard to the way back, and home again', async () => {
+  it('moves the keyboard into the name’s form, and back out of it', async () => {
     const w = mount(RadioScreen, { props: { words, tab: 'networks' }, attachTo: document.body, global: { provide: { [radioTransport.key as symbol]: radio() } } })
     mounted.push(w); await flushPromises()
     await pick(w, 'studio')
-    await press(w, 'Leave studio')
-    expect(document.activeElement?.textContent).toBe('Stay')
-    await press(w, 'Stay')
-    expect(document.activeElement?.textContent).toContain('Leave studio')
     await press(w, 'Change name')
     expect(document.activeElement?.tagName).toBe('INPUT')
     await press(w, 'Cancel')
@@ -580,47 +516,25 @@ describe('leaving a network, and deleting what stays of it', () => {
   })
 
   it('leaves a network this computer was removed from, which can’t be deleted before', async () => {
-    const w = await screen(radio({}, [network(studio, 'studio', 'internal', { state: 'removed' })]), 'studio')
+    const fake = radio({}, [network(studio, 'studio', 'internal', { state: 'removed' })])
+    const w = await screen(fake, 'studio')
     expect(buttons(w)).toContain('Leave studio')
     expect(buttons(w)).not.toContain('Delete studio here')
     expect(buttons(w)).not.toContain('External')
     await press(w, 'Leave studio')
-    expect(says(w)).toContain('To come back you need a new code.')
-    expect(says(w)).not.toContain('stays in their lists')
-    expect(says(w)).not.toContain('If you started')
-  })
-
-  it('deletes a left network once the person says so twice, naming what goes for good', async () => {
-    const fake = radio({ network_forget: request => { fake.state.rows = fake.state.rows.filter(row => row.id !== request?.network); fake.state.left = [{ network: makers, rooms: 0, external: true }]; return { ok: true } } },
-      [network(home, 'home', 'personal'), network(makers, 'makers', 'external', { state: 'left' })])
-    const w = await screen(fake, 'makers')
-    expect(says(w)).toContain('To join it again, delete it first.')
-    await press(w, 'Delete makers here')
-    expect(sent(fake, 'network_forget')).toEqual([])
-    for (const said of ["can't be brought back", 'drafts that wait for your review', 'recovery key', 'It stays marked external']) expect(says(w)).toContain(said)
-    await press(w, 'Delete it all')
-    expect(says(w)).not.toContain("couldn't delete all of its files")
-    expect(sent(fake, 'network_forget')).toEqual([{ network: makers }])
-    expect(w.find('.network-page').exists()).toBe(false)
-    expect(w.get('.network-list').text()).not.toContain('makers')
-    expect(says(w)).toContain('Kept from networks that are gone')
+    await tick(2)
+    expect(page(w).find('[role=status]').exists()).toBe(true)
+    fake.change(studio, { state: 'left' })
+    await tick()
+    expect(page(w).find('[role=status]').exists()).toBe(false)
   })
 
   it('offers neither for a state this screen doesn’t know, nor for a shared computer’s later personal network', async () => {
     const w = await screen(radio({}, [network(studio, 'studio', 'internal', { state: 'paused' }), network(library, 'grove', 'personal', { direct_port: 7402 })], true), 'studio')
+    expect(says(w)).not.toContain('only at its own command line.')
     expect(buttons(w).filter(text => /^(Leave|Delete)/.test(text))).toEqual([])
     await pick(w, 'grove')
     expect(buttons(w).filter(text => /^(Leave|Delete)/.test(text))).toEqual([])
-  })
-
-  it('polls once each five seconds still, after it read the list out of turn', async () => {
-    const fake = radio({ network_leave: { ok: true, delivered: 0 } })
-    const w = await screen(fake, 'studio')
-    await press(w, 'Leave studio')
-    await press(w, 'Leave it')
-    const before = sent(fake, 'network_list').length
-    await tick(4)
-    expect(sent(fake, 'network_list')).toHaveLength(before + 4)
   })
 })
 
@@ -732,6 +646,7 @@ const refusals = {
   'that change already waits for confirmation': 'Radio is asking you about this already, maybe for another choice. Answer its own alert first.',
   "this computer cannot show Radio's confirmation": "Radio can't ask you on this computer, so this changes only with the radio command, while Radio is stopped.",
   "a shared computer's marks change only at its own command line": 'This is a shared computer, so this changes only at its own command line.',
+  'a shared computer changes that only at its own command line': 'This is a shared computer, so this changes only at its own command line.',
   'a shared computer deletes that only at its own command line': 'This is a shared computer, which deletes that only at its own command line.',
   'that network was left': "This computer isn't in studio any more.",
   'this computer was removed from that network': "This computer isn't in studio any more.",
@@ -744,15 +659,16 @@ const refusals = {
 }
 it.each(Object.entries(refusals))('says “%s” in plain words', (message, said) => { expect(standingWords(new RadioError('network_scope_set', 'refused', message), 'studio')).toBe(said) })
 it('knows each of these refusals by the words Radio has for it', () => {
-  const daemon = ['radio/src/server.rs', 'radio/src/server/marks.rs', 'radio/src/server/relay_ops.rs', 'radio/src/deliberation.rs', 'radio-link/src/fleet_db.rs', 'radio-link/src/endpoint.rs', 'radio-link/src/participant.rs', 'radio-rooms/src/store.rs']
+  const daemon = ['radio/src/server.rs', 'radio/src/server/marks.rs', 'radio/src/server/standing.rs', 'radio/src/server/relay_ops.rs', 'radio/src/deliberation.rs', 'radio-link/src/fleet_db.rs', 'radio-link/src/endpoint.rs', 'radio-link/src/participant.rs', 'radio-rooms/src/store.rs']
     .map(file => readFileSync(join(process.cwd(), '../crates', file), 'utf8')).join('\n')
   for (const message of Object.keys(refusals)) expect(daemon, message).toContain(`"${message}"`)
-  expect(daemon).toContain('const FOLDER: &str = "the network folder is not usable"')
 })
 
-it('changes no mark on a shared computer, but its name there and leaving', async () => {
-  const w = await screen(radio({}, undefined, true), 'studio')
-  expect(buttons(w)).toEqual(expect.arrayContaining(['Change name', 'Leave studio']))
-  for (const text of ['Internal', 'External', 'Allow direct connections', 'Turn on here', 'Turn off here']) expect(buttons(w)).not.toContain(text)
-  expect(says(w)).toContain('only its own command line changes that')
+it('changes nothing on a shared computer, and says where that is done', async () => {
+  const w = await screen(radio({}, [network(studio, 'studio', 'internal'), network(makers, 'makers', 'external', { state: 'left' })], true), 'studio')
+  for (const text of ['Internal', 'External', 'Allow direct connections', 'Turn on here', 'Turn off here', 'Change name', 'Leave studio']) expect(buttons(w)).not.toContain(text)
+  for (const said of ['only its own command line changes that', 'its name changes only at its own command line', 'it leaves a network only at its own command line']) expect(says(w)).toContain(said)
+  await pick(w, 'makers')
+  expect(buttons(w)).not.toContain('Delete makers here')
+  expect(says(w)).toContain('it deletes that only at its own command line')
 })

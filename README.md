@@ -468,7 +468,7 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`network_moderator_add`**, **`network_moderator_remove`** | The founder names or removes a computer's network key as a moderator in a non-personal network. The answer includes the new `version` and `moderators` list (protocol minor 49). |
 | **`network_moderate`**, **`network_moderate_undo`** | The founder or a moderator removes a computer from the network, hides a message of a room or mutes a computer in a room, or undoes a hide or a mute. This computer signs a record and passes it on to the network's members; `moderation.standing` says how many records of it stand here. A muted computer's writes into that room answer `a moderator muted this computer in that room`, and `read` leaves out what it wrote there after the mute. A hidden message is answered by `read` as `A moderator hid this message.` with `hidden: true` (protocol minor 51), and its home sends that in its place. A removed computer's links are refused and closed wherever the record is held, and no code lets its key in again. It is told as its link is refused; its own Radio then answers that network with `state: "removed"` and refuses writes into it, while its rooms stay readable (protocol minor 52). |
 | **`network_participant_block`** | Blocks a participant of a non-personal network on this computer only, or takes the block back; without `computer` and `on` it lists the blocked keys (protocol minor 54). `read` and `status` then leave out what they wrote and set, from before the block too. It is never sent, so nobody else can tell. `network_computer_block` is another thing: it refuses a computer's link. |
-| **`network_name_set`** | Signs the name this computer shows in a non-personal network, cleaned, and hands it to the members (protocol minor 58). It is not the computer's own name, which never goes to such a network: a computer that signs none is told by its key. |
+| **`network_name_set`** | Signs the name this computer shows in a non-personal network, cleaned, and hands it to the members (protocol minor 58), once you press Change in Radio's own alert (from minor 83). It is not the computer's own name, which never goes to such a network: a computer that signs none is told by its key. |
 | **`network_vouch`**, **`network_vouch_remove`** | The founder or an admitter signs that a participant is the name it shows, or takes that back (protocol minor 58). `network_vouch` takes the name the person was shown and is refused when the participant shows another by now. |
 | **`network_participant_list`** | Lists a non-personal network's computers, this one among them (`own`), each with a `participant`: `fingerprint`, `name`, `vouched_by`, `duplicate_name` and `same_fingerprint`, as far as they hold; `after` and `limit` (1,000 at most) read it in pages (protocol minor 58). The three ops above answer the one they changed as `network_participant`. Show a name without `vouched_by` as unverified, and never without the fingerprint. |
 | **`network_relay_add`** | The founder puts a non-personal network on an HTTPS relay using a single-use `rt1.` token with 64 lowercase hex characters (`not a relay token` otherwise), sent straight to the relay without a proxy and never stored; status 201 succeeds whatever its body (protocol minor 19). Optional `weight` is an integer from 1 to 100, default 1. The answer includes the new `version`, `relays` and `relay_weights` (weight in protocol minor 20). |
@@ -485,8 +485,8 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`link_address_add`**, **`_list`**, **`_remove`** | This computer's link addresses (an IP address, no port), where Radio listens for its other computers. Every join code it makes carries them. |
 | **`network_join`** | Takes a code another computer made: for `rj1.`, Radio dials the address the code carries and answers with the personal network; for `rn1.`, it uses relays only and may answer `waiting: true`. With an `rn1.` code, `name` is the name the person shows in that network (protocol minor 63): whoever lets the computer in reads it. Ask again with the same one. The network an `rn1.` code joins is external until the person says it is internal, in Radio's own alert when the answer says `confirming`; on a shared computer it starts internal unless it was marked external already (protocol minor 71). |
 | **`network_computer_remove`** | Removes another computer from the network for everyone: the computers it reaches, the removed one included, drop it, and `delivered` says how many it reached. |
-| **`network_leave`** | Leaves any network. For a non-personal network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
-| **`network_forget`** | After leaving a non-personal network, deletes its rooms, index row, key, recovery file and store. If you had marked it `external`, Radio keeps its id, so that joining it again makes it external again. `radio network forget <id>` does the same. |
+| **`network_leave`** | Leaves any network, once you press Leave in Radio's own alert (from protocol minor 83). Where Radio can show none, `radio network leave <id>` asks you in the terminal while Radio is stopped. A personal network is left at once on a shared computer and where Radio has no alert (every platform but macOS). To take a Mac out that nobody sits at, remove it from another of your computers. For a non-personal network, signs a leave with its network key in that network's store where it can; the leave reaches no other member until the network has an endpoint, and it is not kept to be sent later. Keeps its store, keys and rooms, and its rooms become read only; `delivered` is 0 until it has an endpoint. |
+| **`network_forget`** | After leaving a non-personal network, and once you press Delete in Radio's own alert (from protocol minor 83), deletes its rooms, index row, key, recovery file and store. If you had marked it `external`, Radio keeps its id, so that joining it again makes it external again. `radio network forget <id>` does the same. |
 | **`network_left_list`**, **`network_left_delete`** | What this computer still keeps of networks that are gone from `network_list`: a left personal network's rooms and keys, and the id of one forgotten while it was `external` (protocol minor 59). Either can get a code refused for a network that is really yours. `network_left_delete` deletes all of it for one network once you press Delete in Radio's own alert; the rooms can't be brought back. |
 | **`network_link_request`**, **`_accept`**, **`_decline`**, **`_unlink`**, **`_list`**, **`_mark`** | Links two networks of one kind, internal with internal or external with external (protocol minor 64). Your personal network links too, as an internal one (protocol minor 69). The founder of one asks, from a computer that is in both; the founder of the other agrees to the exact `entry` it was shown; either ends it. Asking and agreeing wait for the person to say yes in Radio's own alert, so both answer `confirming` (protocol minor 71); on a computer that can't show one, both are refused. `network_link_list` says for each link whether it `counts` on this computer, by this computer's own marks, and if not `why_not`. `network_link_mark` (protocol minor 67) marks the other network when this computer isn't in it, once the person confirms it. A shared computer never links networks. A room can be opened as shared by the two (`shared_with`, protocol minor 68), but not yet with the personal network; nothing of it is sent yet. |
 
@@ -556,8 +556,8 @@ moment it has one. With none, `network_join` with an `rj1.` code, `network_compu
 computer-name rule doesn't listen and answers `this computer's name breaks the computer-name rule;
 restart Radio with --name`.
 
-**Waiting on the others.** A non-personal leave returns at once. `network_join` with an `rj1.` code,
-`network_computer_remove`, a personal `network_leave`, a confirmed `network_work_together_set`,
+**Waiting on the others.** A non-personal leave tells nobody, so it waits for no one. `network_join` with an `rj1.` code,
+`network_computer_remove`, a confirmed `network_work_together_set`, a personal `network_leave` once it is confirmed (or at once where nobody is asked),
 `network_computer_accept` and a confirmed `network_scope_set` to external wait for the
 other computers, up to 10 seconds for each one that can't be reached:
 
@@ -870,9 +870,9 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `network_scope_set` | `network`, `scope` | asks to treat a network as `internal` or `external`. Radio asks the person in its own alert |
 | `network_direct_set` | `network`, `port` | asks to allow direct connections in an internal network, on a port this screen picks, or with `port` null to stop them, in the same alert |
 | `network_work_together_set` | `network`, `on` | asks to turn this computer's part of *Work together* on or off, in the same alert |
-| `network_name_set` | `network`, `name` | changes this computer's name in a network, which everyone there sees |
-| `network_leave` | `network` | leaves a network, once the person has said so twice. Its rooms stay here, read only |
-| `network_forget` | `network` | deletes a network this computer left, with its rooms, its keys and its recovery key's file, once the person has said so twice |
+| `network_name_set` | `network`, `name` | asks to change this computer's name in a network, which everyone there sees, in the same alert |
+| `network_leave` | `network` | asks to leave a network, in the same alert. Its rooms stay here, read only |
+| `network_forget` | `network` | asks to delete a network this computer left, with its rooms, its keys and its recovery key's file, in the same alert |
 | `network_left_list` | `limit` | lists what this computer keeps of networks that are gone from `network_list` |
 | `network_left_delete` | `network` | asks to delete what is kept of one of those, in Radio's own alert |
 | `read` | `room`, `since`, `limit`, `reader`, `networks` | shows a room's messages, and what waits for the computer that keeps the room. `reader` is the person, who alone gets a quote's parts; refuse it, and a quote shows as Radio's one sentence or its fenced text. A quoted deliberation's result shows as a proposal and no decision: how it ended or stood and after how many rounds, who held out, who took no turn in a finished round, the agreed answer, and each seat's last turn in a finished round |
@@ -952,27 +952,21 @@ In your code:
   `{"kind": "human", "name": <the person>}` nor one of your members that is bound to that network or, in a shared room, to the linked one; a turn, a new room and a new deliberation come without `as`. The page's `leak_check` is
   only the page's word: when a `body` comes with it, run your leak check on that `body` in your own code, and refuse the request when
   yours finds something and the page's word is `passed`: Radio takes either word, and its alert doesn't show it.
-- **Know what the ops that change a network let your page do.** `network_scope_set`, `network_direct_set`, `network_work_together_set` and
-  `network_left_delete` change nothing until the person says yes in Radio's own alert, which names the network and the change. Forward the
-  first three only from protocol minor 43, since an older Radio changes the mark when asked, with no alert, and the fourth from 59.
-  A script can make Radio ask about any of the four, again after each Cancel.
-  **Radio asks about none of the other three:**
-  - `network_name_set` (from minor 58) sends a text of up to 64 bytes to everyone in that network, as this computer's name, as often as it is
-    called. So a script that gets into your page could change what the person is called there, take somebody else's name, or carry out what it read in
-    their private rooms, bit by bit, to people in an external network.
-  - `network_leave` takes this computer out of a network. **Refuse it for one that `network_list` gives the scope `personal`:** the screen never sends that,
-    and it would take this computer out of the person's own.
-  - `network_forget` then deletes what stayed of the network, for good: its rooms, the drafts of it that wait for the person's review, its keys, and its recovery key's file.
-    When the person founded the network and has that key nowhere else, it is lost.
-
-  The screen asks the person twice before a leave and a delete, but a script doesn't use the screen. So ask again in your app's own dialog, or refuse
-  the op: the screen then says that Radio refused.
+- **Know what the ops that change a network let your page do.** `network_scope_set`, `network_direct_set`, `network_work_together_set`,
+  `network_name_set`, `network_leave`, `network_forget` and `network_left_delete` change nothing until the person says yes in Radio's own alert,
+  which names the network and the change. An older Radio does the first six when asked, with no alert, so forward the first three only from protocol minor 43
+  and **`network_name_set`, `network_leave` and `network_forget` only from 83**. The screen reads the minor with `about` and sends an older Radio none of those three,
+  but a script in your page doesn't use the screen. `network_left_delete` is there from 59.
+  - A script that gets into your page can make Radio ask about any of them, again after each Cancel. A yes to `network_name_set` sends up to 64 bytes of the
+    script's choice to everyone in that network, and one to `network_forget` deletes the network's rooms, keys and recovery key's file for good.
+  - **Refuse a `network_leave` of a network that `network_list` gives the scope `personal`:** the screen never sends that, and on a shared computer or where Radio has no alert
+    it takes this computer out of the person's own network at once.
 - **Refuse a request that brings its own `op` or `v`**, so the op you checked is the op you send. In Rust,
   `radio_client::call_json` does this for you.
 - **Answer only the window that shows this screen**, and never one that can show a page from the web. A web
   page that reaches these ops can read the person's rooms, post as them and add its own computer.
 - **Think about asking the person again**, in your app's own dialog, before `computer_accept`,
-  `computer_trust`, `computer_remove`, `code_create`, `network_join`, `network_name_set`, `network_leave` and `network_forget`.
+  `computer_trust`, `computer_remove`, `code_create` and `network_join`.
 
 **4. Add what your app can do for it.** Each of these is optional:
 
@@ -994,8 +988,8 @@ Every op is also a `radio` command, so a shell script, a quick test or an app in
 use Radio by running the binary it bundles. Each command sends exactly its op's request over the
 socket and prints Radio's answer, unchanged, as one line of JSON. It adds no op, field or phrase,
 except that a command whose answer is `confirming: true` also says `waiting for your confirmation on
-this computer` on stderr, and that the four commands that change a mark, and `radio network left delete`, work
-while Radio is stopped (below): the socket stays the contract.
+this computer` on stderr, and that the four commands that change a mark, and `radio network name`, `leave` (but for a personal
+network), `forget` and `left delete`, work while Radio is stopped (below): the socket stays the contract.
 
 Python, with nothing but the standard library (3.7 or newer, so macOS's own `python3` runs it):
 
@@ -1077,9 +1071,11 @@ Both run the `radio` on your `PATH`; use the path of the copy your app bundles i
 | `2` | a bad argument, with the usage (or what is wrong with the body file) on stderr and nothing sent; a body file over 16 KiB is `1` instead, with the daemon's phrase (a `message` body over 8 KiB stays `2`) |
 
 **Changing a mark without a screen.** A network's scope, working together, a direct connection and the
-relays you trust are your own marks, so Radio asks you in an alert before it changes one. A computer
-that can't show the alert (any but a Mac today), and a shared computer, refuses the change over the socket.
-Make it at that computer's own command line instead: stop Radio, run the command, read what it says will change,
+relays you trust are your own marks, so Radio asks you in an alert before it changes one. It asks before `radio network name`,
+`leave`, `forget` and `left delete` too. A computer
+that can't show the alert (any but a Mac today), and a shared computer, refuses the change over the socket,
+but for a personal network: `leave` takes this computer out of that at once there, and only while Radio runs.
+Make any other change at that computer's own command line instead: stop Radio, run the command, read what it says will change,
 type `yes`, and start Radio again. On Linux:
 
 ```bash

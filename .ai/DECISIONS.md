@@ -2,6 +2,19 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-31: D95. The person says yes to a name, a leave and a delete in a network
+
+`network_name_set`, `network_leave` and `network_forget` acted when they were asked. So any program of the same user, or a script in the page of an app that shows
+the screen, could send everyone in a network 64 bytes at a time, take this computer out of a network, or delete a left one's rooms and keys for good.
+
+- **All three wait for Radio's own alert, in every network they work in** (N15, protocol minor 83), as a mark does, and `confirming: true` takes the place of the answer. A marked scope makes no difference: a delete is as final in an internal network.
+- **No rate limit in place of the alert for a name.** Any limit that lets a person rename at all still lets 64 bytes of the caller's choice out each time, with nobody asked.
+- **Where no alert can be shown, the socket refuses, and the stopped Radio's command line asks,** as for a mark. So leaving stays possible there. On a shared computer it is the same, as nobody sits at it.
+- **The `radio` commands are no way around it.** While Radio runs they go over the socket, where nothing tells a terminal from any other program, so they wait for the alert too.
+- **Leaving the personal network asks on every Mac that isn't a shared computer, by `leave` as by `network_leave`, and elsewhere goes at once.** The other computers have to be told, or they go on trusting this one, and only a running Radio tells them. So the stopped Radio's prompt can't take that step, and refusing it would leave no way out. It only takes away. A Mac that nobody sits at is removed from another of the person's computers. The gaps are in `SECURITY.md`.
+- **A yes is to what was read.** The question is made again before the step is taken, and a different one is refused. So a yes to a delete doesn't cover rooms that came since.
+- **The screen's own second question goes.** Radio's alert says more than it did, and two questions in a row teach a person to press through both. The screen sends none of the three to a Radio below minor 83, which would do it at once.
+
 ## 2026-12-31: D94. A shared computer says so in its own record
 
 The person's other computers couldn't tell which of them is a shared one, with nobody at it, so a list showed it like any other. Only

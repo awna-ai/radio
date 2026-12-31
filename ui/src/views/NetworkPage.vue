@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { apart, countWords, noPostWords, type Network } from '../networks'
-import { inQuotes, type Participant } from '../quotes'
+import { inQuotes } from '../quotes'
 import type { Marks } from './useMarks'
 import type { Linking } from './useLinking'
 import type { NetworkDetail } from './useNetworks'
@@ -15,8 +15,7 @@ import ScopeBadge from './ScopeBadge.vue'
 import TreatAs from './TreatAs.vue'
 import WorkTogether from './WorkTogether.vue'
 import WorksTogether from './WorksTogether.vue'
-const props = defineProps<{ network: Network; label: string; networks: Network[]; detail?: NetworkDetail; marks: Marks; linking: Linking; /** Leaves it, or deletes what stays of it, and answers why it couldn't. */ leave: () => Promise<string | null>; /** Whether this computer is a shared one. */ sharedComputer: boolean }>()
-const emit = defineEmits<{ named: [participant: Participant | null] }>()
+const props = defineProps<{ network: Network; label: string; networks: Network[]; detail?: NetworkDetail; marks: Marks; linking: Linking; /** Whether this computer is a shared one. */ sharedComputer: boolean }>()
 const own = computed(() => props.detail?.people?.find(person => person.own)?.participant)
 const count = computed(() => props.detail?.people ? countWords(props.detail.people.length, props.detail.more) : null)
 /** Whether this screen knows what a network of this scope does. A later Radio may add one. */
@@ -53,7 +52,7 @@ const gone = computed(() => ['left', 'removed'].includes(props.network.state) ? 
           </div>
           <div v-else-if="detail?.people && detail.more" class="text-secondary">This computer isn't among the first {{ detail.people.length.toLocaleString('en') }}, which are all this screen reads.</div>
           <div v-else-if="detail?.people" class="text-secondary">Radio doesn't say how this computer appears there.</div>
-          <AppearAs v-if="own" :network="network.id" :label="label" :own="own" @named="emit('named', $event)" />
+          <AppearAs v-if="own" :network="network" :label="label" :own="own" :marks="marks" :shared-computer="sharedComputer" />
           <div class="form-hint">This network has a key of its own for this computer, which no other network of yours uses.</div>
         </div>
       </div>
@@ -65,6 +64,6 @@ const gone = computed(() => ['left', 'removed'].includes(props.network.state) ? 
       </div>
       <NetworkPeople :people="detail?.people" :more="detail?.more ?? false" :error="detail?.peopleError ?? null" />
     </template>
-    <LeaveNetwork v-if="network.scope !== 'personal' && ['member', 'left', 'removed'].includes(network.state)" :network="network" :label="label" :leave="leave" />
+    <LeaveNetwork v-if="network.scope !== 'personal' && ['member', 'left', 'removed'].includes(network.state)" :network="network" :label="label" :marks="marks" :shared-computer="sharedComputer" />
   </div>
 </template>

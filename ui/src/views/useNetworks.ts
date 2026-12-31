@@ -1,6 +1,5 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { readLinks, readNetworkList, readPeople, type LinkAsk, type Network, type NetworkLink, type Person } from '../networks'
-import type { Participant } from '../quotes'
 import { RadioError, type RadioTransport } from '../transport'
 import { useLinking } from './useLinking'
 
@@ -130,16 +129,14 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
     // At once, whatever else is being read.
     void read(shown.value)
   }
-  /** This computer took another name in a network, or may have (null). That can change others' marks too, so its people are read again, and an answer from before is dropped. */
-  function named(id: string, participant: Participant | null): void {
-    const detail = details.value.get(id)
-    if (detail?.people && participant) details.value.set(id, { ...detail, people: detail.people.map(person => person.own ? { ...person, participant } : person) })
-    changes++
-    next.people.delete(id)
+  /** Reads who is in a network now, where the person may have said yes to another name meanwhile. */
+  function readPeopleNow(id: string): void {
     const network = networks.value?.find(item => item.id === id)
-    if (network) void read(network)
+    if (!network || reading.has(id)) return
+    next.people.delete(id)
+    void read(network)
   }
   onMounted(poll)
   onUnmounted(() => { stopped = true; clearTimeout(timer) })
-  return { networks, personal, others, shown, sharedComputer, error, details, select, named, refresh: poll, linking }
+  return { networks, personal, others, shown, sharedComputer, error, details, select, readPeopleNow, linking }
 }
