@@ -1893,9 +1893,10 @@ fn shared(computer: &Computer) -> Vec<String> {
 #[test]
 fn a_shared_computer_tells_the_one_that_let_it_in_which_tells_whoever_it_lets_in_next() {
     // Each hears of it at once: their rounds are a minute apart.
+    let handlers = Arc::new(radio_link::handler::NoHandlers);
     let (alpha, beta, cedar) = (
         Computer::new("garden"),
-        quick("birch", true),
+        Computer::start("birch", handlers, Limits::default(), true),
         Computer::new("cedar"),
     );
     alpha.found();
