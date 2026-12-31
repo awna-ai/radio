@@ -897,7 +897,7 @@ In your code:
 - **Refuse a `post` with only one of `networks` and `network`.** `networks` alone would post into whichever
   network's room has that id by then.
 - **Know what `network` lets your page do.** With it, `post` and `create_room` write in the rooms of all of the
-  person's own computers at once, with nobody asked. In every other network nothing is written as the person until they
+  person's own computers at once, with nobody asked. In every other network no post and no room is written as the person until they
   say yes in Radio's own alert, which shows the network, the room and the text. Ask `hello` first, and forward `network` only from protocol
   minor 56: a Radio older than 55 opens a room there without asking, and one older than 56 doesn't take it on a `post`. The alert is for the person's own writes: a
   `post` as another member isn't always asked about, so the rule on the author below matters here most. So a script that gets into your page could
@@ -942,16 +942,24 @@ In your code:
 - **Know what the ops that change a network let your page do.** `network_scope_set`, `network_direct_set`, `network_work_together_set` and
   `network_left_delete` change nothing until the person says yes in Radio's own alert, which names the network and the change. Forward the
   first three only from protocol minor 43, since an older Radio changes the mark when asked, with no alert, and the fourth from 59.
-  **Radio asks about none of the other three.** With `network_name_set` (from minor 58) a script that gets into your page could change what the
-  person is called in a network. With `network_leave` it could take this computer out of every network, the person's own computers' included, which the
-  screen never leaves, and with `network_forget` then delete the others' rooms and keys for good. The screen asks the person twice before
-  those two, but a script doesn't use the screen, so ask again in your app's own dialog, or refuse the op: the screen then says that Radio refused.
+  A script can make Radio ask about any of the four, again after each Cancel.
+  **Radio asks about none of the other three:**
+  - `network_name_set` (from minor 58) sends a text of up to 64 bytes to everyone in that network, as this computer's name, as often as it is
+    called. So a script that gets into your page could change what the person is called there, take somebody else's name, or carry out what it read in
+    their private rooms, bit by bit, to people in an external network.
+  - `network_leave` takes this computer out of a network. **Refuse it for one that `network_list` gives the scope `personal`:** the screen never sends that,
+    and it would take this computer out of the person's own.
+  - `network_forget` then deletes what stayed of the network, for good: its rooms, the drafts of it that wait for the person's review, its keys, and its recovery key's file.
+    When the person founded the network and has that key nowhere else, it is lost.
+
+  The screen asks the person twice before a leave and a delete, but a script doesn't use the screen. So ask again in your app's own dialog, or refuse
+  the op: the screen then says that Radio refused.
 - **Refuse a request that brings its own `op` or `v`**, so the op you checked is the op you send. In Rust,
   `radio_client::call_json` does this for you.
 - **Answer only the window that shows this screen**, and never one that can show a page from the web. A web
   page that reaches these ops can read the person's rooms, post as them and add its own computer.
 - **Think about asking the person again**, in your app's own dialog, before `computer_accept`,
-  `computer_trust`, `computer_remove`, `code_create`, `network_join`, `network_leave` and `network_forget`.
+  `computer_trust`, `computer_remove`, `code_create`, `network_join`, `network_name_set`, `network_leave` and `network_forget`.
 
 **4. Add what your app can do for it.** Each of these is optional:
 

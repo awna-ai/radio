@@ -13,9 +13,9 @@ function says({ rooms, keys, external }: Kept): string {
 </script>
 
 <template>
-  <div v-if="kept.length || error" class="card mt-3 kept-networks">
+  <div v-if="kept.length || error?.kind === 'refused' || error?.kind === 'unreadable'" class="card mt-3 kept-networks">
     <div class="card-header"><h3 class="card-title">Kept from networks that are gone</h3></div>
-    <div v-if="error" class="card-body text-secondary small">What this computer keeps of them can't be shown: {{ error }}</div>
+    <div v-if="error" class="card-body text-secondary small">What this computer keeps of them can't be shown: {{ error.message }}</div>
     <template v-if="kept.length">
       <div class="card-body text-secondary small">Radio keeps a personal network's rooms and keys once this computer is out of it, and remembers a network you deleted while it was external. Either can keep you out of a network that is really yours. {{ sharedComputer ? 'A shared computer deletes them only at its own command line.' : 'Delete one if you want to join it afresh.' }}</div>
       <div class="list-group list-group-flush">
@@ -25,7 +25,7 @@ function says({ rooms, keys, external }: Kept): string {
               <div>Network <span class="font-monospace" :title="item.network">{{ item.network.slice(0, 8) }}</span></div>
               <div class="text-secondary small">{{ says(item) }}</div>
             </div>
-            <button v-if="!sharedComputer" type="button" class="btn btn-sm" :disabled="busy !== null" @click="ask(item.network)"><IconTrash class="icon me-1" />Delete…</button>
+            <button v-if="!sharedComputer" type="button" class="btn btn-sm" :disabled="busy !== null" :aria-label="`Delete what is kept of network ${item.network.slice(0, 8)}…`" @click="ask(item.network)"><IconTrash class="icon me-1" />Delete…</button>
           </div>
           <AskedNote v-if="asked.has(item.network)" :on-close="() => close(item.network)">Nothing is deleted until you choose Delete there.</AskedNote>
           <div v-if="refused?.network === item.network" class="invalid-feedback d-block text-break" role="alert">{{ refused.words }}</div>

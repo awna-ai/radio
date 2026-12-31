@@ -6,6 +6,6 @@ defineProps<{ state: Readonly<MarkState>; onClose: () => void }>()
 </script>
 
 <template>
-  <AskedNote v-if="state.asked" :on-close="onClose"><slot /></AskedNote>
+  <AskedNote v-if="state.asked" :on-close="onClose" :unseen="!state.tells"><slot /></AskedNote>
   <div v-if="state.error" class="invalid-feedback d-block text-break" role="alert">{{ state.error }}</div>
 </template>

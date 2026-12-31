@@ -26,10 +26,10 @@ export function reads(network: Network, mark: Mark): boolean {
 
 /** Radio's own port for the person's computers is 7341. */
 const firstPort = 7342
-/** A port for direct connections that no network of this computer has. */
-export function freePort(networks: Network[]): number {
+/** A port for direct connections that no network of this computer has, and none of `asked`, which wait for the person's yes. */
+export function freePort(networks: Network[], asked: number[]): number {
   let port = firstPort
-  while (networks.some(network => network.port === port)) port++
+  while (asked.includes(port) || networks.some(network => network.port === port)) port++
   return port
 }
 
@@ -75,17 +75,24 @@ const said = new Map<string, (network: string) => string>([
   ["this computer cannot show Radio's confirmation", () => onlyStopped],
   ["a shared computer's marks change only at its own command line", () => "This is a shared computer, so this changes only at its own command line."],
   ['a shared computer deletes that only at its own command line', () => 'This is a shared computer, which deletes that only at its own command line.'],
-  ['that network was left', gone], ['this computer was removed from that network', gone], ['no such network', gone],
+  ['that network was left', gone], ['this computer was removed from that network', gone],
   ['this computer has no link address', () => 'This computer has no link address yet, which a direct connection needs. Give it one first: run radio link address add with its address in a terminal.'],
   ['another network holds that port', () => 'Another network of this computer took that port meanwhile. Try again.'],
   ['not a display name', () => "Radio doesn't take this name. It can't hold hidden characters."],
   ['a relay change for this network is still running', () => "Radio is still telling this network's relay about a change. Try again in a moment."],
   ['leave the network first', () => 'This computer is in that network again, so nothing was deleted.'],
 ])
+/** What Radio does when it is asked, with no alert. */
+const atOnce = ['network_name_set', 'network_leave', 'network_forget']
 /** What a person reads when Radio didn't do what they asked here. `network` is what the screen calls it. */
 export function standingWords(reason: unknown, network: string): string {
-  const { kind, message } = reason as RadioError
-  if (kind === 'unreachable') return "Radio isn't reachable, so nothing was asked or changed."
+  const { op, kind, message } = reason as RadioError
+  // Radio may have taken a request that it didn't answer in time.
+  if (kind === 'unreachable') return atOnce.includes(op) ? "Radio didn't answer, so this may have been done or not. See which before you try again."
+    : "Radio didn't answer. Nothing changes unless you say so in its own alert, should that still show."
   if (kind === 'unreadable') return "Radio's answer couldn't be read. See whether anything changed before you try again."
   return said.get(message)?.(network) ?? refusalWords(message, network)
 }
+/** What Radio says when it deleted a network's rooms and its entry, then couldn't delete the files of its keys. */
+const filesLeft = ['the network folder is not usable', 'the link folder is not usable']
+export function leftFiles(reason: unknown): boolean { return filesLeft.includes((reason as RadioError).message) }

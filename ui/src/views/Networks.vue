@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { networkLabel } from '../networks'
 import { radioTransport, type Computer } from '../transport'
 import type { Join } from './useJoin'
@@ -23,6 +23,13 @@ const listed = computed(() => networks.value?.map(network => `${network.id} ${ne
 const label = computed(() => shown.value ? networkLabel(shown.value.id, all.value) : '')
 function showJoined(id: string): void { props.join.close(); select(id) }
 const links = computed(() => personal.value ? details.value.get(personal.value.id) : undefined)
+/** Radio can stop part-way through a delete, after the network went from its list and its page from here. */
+const halfway = ref<{ id: string; label: string } | null>(null)
+const halfDeleted = computed(() => halfway.value && networks.value && !networks.value.some(network => network.id === halfway.value!.id) ? halfway.value : null)
+function left(files: boolean): void {
+  halfway.value = files ? { id: shown.value!.id, label: label.value } : null
+  void refresh()
+}
 </script>
 
 <template>
@@ -36,7 +43,11 @@ const links = computed(() => personal.value ? details.value.get(personal.value.i
         <KeptNetworks :listed="listed" :shared-computer="sharedComputer" />
       </div>
       <div class="col-12 col-lg-8">
-        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :marks="marks" :shared-computer="sharedComputer" @named="named(shown.id, $event)" @changed="refresh" />
+        <div v-if="halfDeleted" class="alert alert-danger alert-dismissible" role="alert">
+          <div>Radio deleted the rooms of <bdi>{{ halfDeleted.label }}</bdi>, but couldn't delete its keys, so they may still be on this computer.</div>
+          <button type="button" class="btn-close" aria-label="Close" @click="halfway = null" />
+        </div>
+        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :marks="marks" :shared-computer="sharedComputer" @named="named(shown.id, $event)" @changed="left" />
         <template v-else>
           <Computers :apps="props.apps" :shared="sharedComputer" :on-start-radio="onStartRadio" @changed="emit('changed')" @log="emit('log')" />
           <NetworkLinks v-if="personal" class="mt-3" :network="personal" label="Your personal network" :networks="all" :links="links?.links" :error="links?.linksError ?? null" :shared-computer="sharedComputer" />

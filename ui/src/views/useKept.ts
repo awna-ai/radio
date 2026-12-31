@@ -8,7 +8,7 @@ const readEach = 12
 /** What this computer keeps of networks that are gone, read again when `listed` changes, and not before Radio listed any. */
 export function useKept(transport: RadioTransport, listed: () => string | null) {
   const kept = ref<Kept[]>([])
-  const error = ref<string | null>(null)
+  const error = ref<RadioError | null>(null)
   /** The networks Radio was asked to delete. One goes with its entry. */
   const asked = ref(new Set<string>())
   const busy = ref<string | null>(null)
@@ -28,7 +28,7 @@ export function useKept(transport: RadioTransport, listed: () => string | null) 
       kept.value = list
       error.value = null
       for (const network of asked.value) if (!list.some(item => item.network === network)) asked.value.delete(network)
-    } catch (reason) { if (!stopped && mine === run) error.value = (reason as RadioError).message }
+    } catch (reason) { if (!stopped && mine === run) error.value = reason as RadioError }
   }
   async function ask(network: string): Promise<void> {
     if (busy.value !== null) return

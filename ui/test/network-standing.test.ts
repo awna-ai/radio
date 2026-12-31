@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import RadioScreen from '../src/RadioScreen.vue'
-import { radioTransport } from '../src/transport'
+import { standingWords } from '../src/standing'
+import { RadioError, radioTransport } from '../src/transport'
 import { fixtureTransport } from './fake-transport'
 
 const words = { deliberations: 'Panels', deliberation: 'Panel', thisComputer: 'this computer', person: 'sam' }
@@ -88,7 +91,10 @@ describe('how the person treats a network', () => {
     await press(w, 'External')
     expect(sent(fake, 'network_scope_set')).toEqual([{ network: makers, scope: 'external' }])
     await tick(2)
-    expect(page(w).get('[role=status]').text()).toContain('It counts as external either way')
+    const note = page(w).get('[role=status]').text()
+    expect(note).toContain('It counts as external either way')
+    expect(note).toContain("Radio asked you about this in its own alert. This screen can't see what you chose there, so close this once you have answered.")
+    expect(note).not.toContain('two minutes')
     await page(w).get('[role=status] .btn-close').trigger('click')
     expect(page(w).find('[role=status]').exists()).toBe(false)
   })
@@ -161,11 +167,20 @@ describe('how the person treats a network', () => {
   it('says that nothing was asked when Radio can’t be reached', async () => {
     const w = await screen(radio({ network_scope_set: 'unreachable' }), 'studio')
     await press(w, 'External')
-    expect(plain(page(w).get('.invalid-feedback').text())).toBe("Radio isn't reachable, so nothing was asked or changed.")
+    expect(plain(page(w).get('.invalid-feedback').text())).toBe("Radio didn't answer. Nothing changes unless you say so in its own alert, should that still show.")
   })
 })
 
 describe('direct connections', () => {
+  it('asks for no port that another network waits for a yes on', async () => {
+    const fake = radio({}, [network(studio, 'studio', 'internal'), network(library, 'library', 'internal')])
+    const w = await screen(fake, 'studio')
+    await press(w, 'Allow direct connections')
+    await pick(w, 'library')
+    await press(w, 'Allow direct connections')
+    expect(sent(fake, 'network_direct_set')).toEqual([{ network: studio, port: 7342 }, { network: library, port: 7343 }])
+  })
+
   it('asks for a port no other network has, and says so until Radio shows it', async () => {
     const fake = radio({}, [network(studio, 'studio', 'internal'), network(library, 'library', 'internal', { direct_port: 7342 }), network(makers, 'makers', 'internal', { direct_port: 7343 })])
     const w = await screen(fake, 'studio')
@@ -227,6 +242,15 @@ describe('Work together', () => {
     expect(sent(fake, 'network_work_together_set')[1]).toEqual({ network: studio, on: false })
     fake.change(studio, { work_together: false })
     await tick()
+    expect(page(w).find('[role=status]').exists()).toBe(false)
+  })
+
+  it.each(['Turn on here', 'Turn off here'])('says that it can’t see the answer to %s while not everyone’s is on', async text => {
+    const w = await screen(radio(), 'studio')
+    await press(w, text)
+    await tick(30)
+    expect(page(w).get('[role=status]').text()).toContain("This screen can't see what you chose there, so close this once you have answered.")
+    await page(w).get('[role=status] .btn-close').trigger('click')
     expect(page(w).find('[role=status]').exists()).toBe(false)
   })
 
@@ -337,6 +361,9 @@ describe('leaving a network, and deleting what stays of it', () => {
     expect(says(w)).toContain('This computer left studio, so its rooms are read only here.')
     expect(buttons(w)).toContain('Delete studio here')
     expect(buttons(w)).not.toContain('Delete it all')
+    await press(w, 'Delete studio here')
+    expect(button(w, 'Delete it all').attributes('disabled')).toBeUndefined()
+    expect(says(w)).not.toContain('It stays marked external')
   })
 
   it('says why Radio didn’t leave', async () => {
@@ -344,7 +371,104 @@ describe('leaving a network, and deleting what stays of it', () => {
     await press(w, 'Leave studio')
     await press(w, 'Leave it')
     expect(plain(page(w).get('.invalid-feedback').text())).toBe("Radio is still telling this network's relay about a change. Try again in a moment.")
-    expect(buttons(w)).toContain('Leave it')
+    expect(button(w, 'Leave it').attributes('disabled')).toBeUndefined()
+  })
+
+  it('claims nothing about a leave that Radio didn’t answer: it may have happened', async () => {
+    const w = await screen(radio({ network_leave: 'unreachable' }), 'studio')
+    await press(w, 'Leave studio')
+    await press(w, 'Leave it')
+    expect(plain(page(w).get('.invalid-feedback').text())).toBe("Radio didn't answer, so this may have been done or not. See which before you try again.")
+  })
+
+  it('reads the list once more when it was asked to while it was being read', async () => {
+    const lists: ((value: Record<string, unknown>) => void)[] = []
+    const rows = [network(studio, 'studio', 'internal')]
+    let held = false
+    const fake = radio({ network_leave: { ok: true, delivered: 0 }, network_list: () => held ? new Promise<Record<string, unknown>>(resolve => { lists.push(resolve) }) : { ok: true, shared: false, networks: rows } }, rows)
+    const w = await screen(fake, 'studio')
+    await press(w, 'Leave studio')
+    held = true
+    await tick()
+    expect(lists).toHaveLength(1)
+    await press(w, 'Leave it')
+    expect(lists).toHaveLength(1)
+    lists[0]!({ ok: true, shared: false, networks: rows }); await flushPromises()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lists).toHaveLength(2)
+    lists[1]!({ ok: true, shared: false, networks: [{ ...rows[0], state: 'left' }] }); await flushPromises()
+    expect(buttons(w)).toContain('Delete studio here')
+  })
+
+  it('takes no second leave while the list still shows the network', async () => {
+    const fake = radio({ network_leave: { ok: true, delivered: 0 } })
+    const w = await screen(fake, 'studio')
+    await press(w, 'Leave studio')
+    await press(w, 'Leave it')
+    expect(button(w, 'Leave it').attributes('disabled')).toBeDefined()
+    await press(w, 'Leave it')
+    expect(sent(fake, 'network_leave')).toHaveLength(1)
+  })
+
+  it('says so when Radio stopped part-way through a delete, after the network went from its list', async () => {
+    const fake = radio({ network_forget: () => { fake.state.rows = fake.state.rows.filter(row => row.id !== makers); return refuse('the network folder is not usable') } }, [network(home, 'home', 'personal'), network(makers, 'makers', 'external', { state: 'left' })])
+    const w = await screen(fake, 'makers')
+    await press(w, 'Delete makers here')
+    await press(w, 'Delete it all')
+    expect(w.find('.network-page').exists()).toBe(false)
+    expect(says(w)).toContain("Radio deleted the rooms of makers, but couldn't delete its keys, so they may still be on this computer.")
+    await tick(2)
+    expect(says(w)).toContain("couldn't delete its keys")
+    await w.get('[aria-label="Close"]').trigger('click')
+    expect(says(w)).not.toContain("couldn't delete its keys")
+  })
+
+  it('claims no deleted rooms while the network is still in Radio’s list', async () => {
+    const w = await screen(radio({ network_forget: refuse('the link folder is not usable') }, [network(makers, 'makers', 'external', { state: 'left' })]), 'makers')
+    await press(w, 'Delete makers here')
+    await press(w, 'Delete it all')
+    expect(plain(page(w).get('.invalid-feedback').text())).toBe('Radio refused it: the link folder is not usable')
+    expect(says(w)).not.toContain("couldn't delete its keys")
+  })
+
+  it.each(['no such network', 'unreachable'])('claims no kept keys when a delete ends with %s and the network is gone', async answer => {
+    const fake = radio({ network_forget: () => { fake.state.rows = fake.state.rows.filter(row => row.id !== makers); if (answer === 'unreachable') throw new Error('closed'); return refuse(answer) } }, [network(home, 'home', 'personal'), network(makers, 'makers', 'external', { state: 'left' })])
+    const w = await screen(fake, 'makers')
+    await press(w, 'Delete makers here')
+    await press(w, 'Delete it all')
+    expect(w.find('.network-page').exists()).toBe(false)
+    expect(says(w)).not.toContain("couldn't delete its keys")
+  })
+
+  it('shows which one it is when another network has the same name', async () => {
+    const w = await screen(radio({}, [network(studio, 'studio', 'internal'), network(makers, 'studio', 'external', { state: 'left' })]))
+    await pick(w, 'cccccccc')
+    await press(w, 'Delete studio (cccccccc) here')
+    expect(says(w)).toContain(`Another network has this name too. This one is External and its id is ${makers}`)
+    await pick(w, 'bbbbbbbb')
+    await press(w, 'Leave studio (bbbbbbbb)')
+    expect(says(w)).toContain(`This one is Internal and its id is ${studio}`)
+    const other = await screen(radio(), 'studio')
+    await press(other, 'Leave studio')
+    expect(says(other)).not.toContain('Another network has this name')
+  })
+
+  it('moves the keyboard to the way back, and home again', async () => {
+    const w = mount(RadioScreen, { props: { words, tab: 'networks' }, attachTo: document.body, global: { provide: { [radioTransport.key as symbol]: radio() } } })
+    mounted.push(w); await flushPromises()
+    await pick(w, 'studio')
+    await press(w, 'Leave studio')
+    expect(document.activeElement?.textContent).toBe('Stay')
+    await press(w, 'Stay')
+    expect(document.activeElement?.textContent).toContain('Leave studio')
+    await press(w, 'Change name')
+    expect(document.activeElement?.tagName).toBe('INPUT')
+    await press(w, 'Cancel')
+    expect(document.activeElement?.textContent).toBe('Change name')
+    await press(w, 'Change name')
+    await page(w).get('input').setValue('Jo')
+    await page(w).get('form').trigger('submit'); await flushPromises()
+    expect(document.activeElement?.textContent).toBe('Change name')
   })
 
   it('leaves a network this computer was removed from, which can’t be deleted before', async () => {
@@ -362,10 +486,12 @@ describe('leaving a network, and deleting what stays of it', () => {
     const fake = radio({ network_forget: request => { fake.state.rows = fake.state.rows.filter(row => row.id !== request?.network); fake.state.left = [{ network: makers, rooms: 0, external: true }]; return { ok: true } } },
       [network(home, 'home', 'personal'), network(makers, 'makers', 'external', { state: 'left' })])
     const w = await screen(fake, 'makers')
+    expect(says(w)).toContain('To join it again, delete it first.')
     await press(w, 'Delete makers here')
     expect(sent(fake, 'network_forget')).toEqual([])
-    for (const said of ["can't be brought back", 'recovery key', 'It stays marked external']) expect(says(w)).toContain(said)
+    for (const said of ["can't be brought back", 'drafts that wait for your review', 'recovery key', 'It stays marked external']) expect(says(w)).toContain(said)
     await press(w, 'Delete it all')
+    expect(says(w)).not.toContain("couldn't delete its keys")
     expect(sent(fake, 'network_forget')).toEqual([{ network: makers }])
     expect(w.find('.network-page').exists()).toBe(false)
     expect(w.get('.network-list').text()).not.toContain('makers')
@@ -406,6 +532,8 @@ describe('what is kept of networks that are gone', () => {
     expect(rows[0]).toContain('3 rooms')
     expect(rows[0]).toContain('A personal network of yours')
     expect(rows[1]).toContain('Marked external')
+    expect(card(w).findAll('button').map(item => item.attributes('aria-label'))).toEqual(['Delete what is kept of network dddddddd…', 'Delete what is kept of network cccccccc…'])
+    expect(card(w).text()).not.toContain('are listed')
     await card(w).get('button').trigger('click'); await flushPromises()
     expect(sent(fake, 'network_left_delete')).toEqual([{ network: library }])
     expect(card(w).get('[role=status]').text()).toContain('Nothing is deleted until you choose Delete there.')
@@ -448,6 +576,23 @@ describe('what is kept of networks that are gone', () => {
     expect(sent(fake, 'network_left_list')).toEqual([{ limit: 100 }])
     await tick()
     expect(sent(fake, 'network_left_list')).toHaveLength(2)
+    await tick(11)
+    expect(sent(fake, 'network_left_list')).toHaveLength(2)
+  })
+
+  it('reads it again when a network is left, and stops with the view', async () => {
+    const { fake, w } = await gone()
+    fake.state.rows = [network(home, 'home', 'personal', { state: 'left' })]
+    await tick()
+    expect(sent(fake, 'network_left_list')).toHaveLength(2)
+    w.unmount()
+    await tick(24)
+    expect(sent(fake, 'network_left_list')).toHaveLength(2)
+  })
+
+  it('says when there may be more than it lists', async () => {
+    const { w } = await gone({ network_left_list: { ok: true, left_networks: Array.from({ length: 100 }, (_, i) => ({ network: i.toString(16).padStart(64, '0'), rooms: 1 })) } })
+    expect(card(w).text()).toContain('Only the first 100 are listed.')
   })
 
   it('shows no card when there is nothing', async () => {
@@ -463,10 +608,38 @@ describe('what is kept of networks that are gone', () => {
   it('says so when it can’t be read, and what a refusal means', async () => {
     const { w } = await gone({ network_left_list: refuse('not allowed') })
     expect(card(w).text()).toContain("can't be shown: not allowed")
+    expect((await gone({ network_left_list: 'unreachable' })).w.find('.kept-networks').exists()).toBe(false)
     const other = await gone({ network_left_delete: refuse('leave the network first') })
     await card(other.w).get('button').trigger('click'); await flushPromises()
     expect(card(other.w).get('.invalid-feedback').text()).toBe('This computer is in that network again, so nothing was deleted.')
   })
+})
+
+it('changes no mark of a network whose kind this screen doesn’t know', async () => {
+  const w = await screen(radio({}, [network(studio, 'studio', 'guild')]), 'studio')
+  for (const text of ['Internal', 'External', 'Allow direct connections', 'Turn on here', 'Turn off here']) expect(buttons(w)).not.toContain(text)
+})
+
+const refusals = {
+  'that change already waits for confirmation': 'Radio is asking you about this already, maybe for another choice. Answer its own alert first.',
+  "this computer cannot show Radio's confirmation": "Radio can't ask you on this computer, so this changes only with the radio command, while Radio is stopped.",
+  "a shared computer's marks change only at its own command line": 'This is a shared computer, so this changes only at its own command line.',
+  'a shared computer deletes that only at its own command line': 'This is a shared computer, which deletes that only at its own command line.',
+  'that network was left': "This computer isn't in studio any more.",
+  'this computer was removed from that network': "This computer isn't in studio any more.",
+  'no such network': "This computer isn't in studio any more.",
+  'this computer has no link address': 'This computer has no link address yet, which a direct connection needs. Give it one first: run radio link address add with its address in a terminal.',
+  'another network holds that port': 'Another network of this computer took that port meanwhile. Try again.',
+  'not a display name': "Radio doesn't take this name. It can't hold hidden characters.",
+  'a relay change for this network is still running': "Radio is still telling this network's relay about a change. Try again in a moment.",
+  'leave the network first': 'This computer is in that network again, so nothing was deleted.',
+}
+it.each(Object.entries(refusals))('says “%s” in plain words', (message, said) => { expect(standingWords(new RadioError('network_scope_set', 'refused', message), 'studio')).toBe(said) })
+it('knows each of these refusals by the words Radio has for it', () => {
+  const daemon = ['radio/src/server.rs', 'radio/src/server/marks.rs', 'radio/src/server/relay_ops.rs', 'radio/src/deliberation.rs', 'radio-link/src/fleet_db.rs', 'radio-link/src/endpoint.rs', 'radio-link/src/participant.rs', 'radio-rooms/src/store.rs']
+    .map(file => readFileSync(join(process.cwd(), '../crates', file), 'utf8')).join('\n')
+  for (const message of Object.keys(refusals)) expect(daemon, message).toContain(`"${message}"`)
+  for (const files of ['the network folder is not usable', 'the link folder is not usable']) expect(daemon).toContain(`"${files}"`)
 })
 
 it('changes no mark on a shared computer, but its name there and leaving', async () => {
