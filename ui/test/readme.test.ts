@@ -23,7 +23,7 @@ describe('the README’s section for an app that mounts the screen', () => {
     expect(Object.entries(screenFields).map(([op, fields]) => [op, ...fields].join(' ')).sort()).toEqual([
       'about', 'code_create ttl', 'code_revoke id', 'computer_accept computer', 'computer_block computer', 'computer_list',
       'computer_remove computer', 'computer_trust computer', 'create_room room title network', 'deliberation_result room networks',
-      'deliberation_state room networks', 'deliveries app after limit', 'list_rooms limit after networks', 'log_read after limit', 'network_list',
+      'deliberation_state room networks', 'deliveries app after limit', 'list_rooms limit after networks', 'log_read after limit', 'network_link_list network', 'network_list',
       'network_participant_list network after limit', 'post room author body networks network', 'read room since limit reader networks', 'status room networks',
     ])
   })

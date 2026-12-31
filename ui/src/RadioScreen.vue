@@ -3,11 +3,12 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import Header from './views/Header.vue'
 import Rooms from './views/Rooms.vue'
 import Panels from './views/Panels.vue'
-import Computers from './views/Computers.vue'
+import Networks from './views/Networks.vue'
 import Status from './views/Status.vue'
 import { noNetwork, radioTransport, readAbout, readComputers, RadioError, type About, type Computer } from './transport'
 import { provideRadioWords, type RadioWords } from './words'
 import type { PanelRef } from './views/usePanel'
+import { readNetworks, type Network } from './networks'
 import type { HeaderState, RadioTab } from './tabs'
 
 const props = defineProps<{ words: RadioWords; onStartRadio?: () => unknown; onRestartRadio?: () => unknown; onOpenLog?: () => unknown }>()
@@ -26,10 +27,11 @@ function openPanel(room: PanelRef): void { panel.value = room; tab.value = 'deli
 const state = ref<HeaderState>('checking')
 const about = ref<About | null>(null)
 const computers = ref<Computer[] | null>(null)
+const networks = ref<Network[]>([])
 
 const appNames = computed(() => about.value?.apps.map(app => app.app) ?? [])
 async function readHeader(): Promise<void> {
-  const [aboutResult, computersResult] = await Promise.allSettled([readAbout(transport), readComputers(transport)])
+  const [aboutResult, computersResult, networksResult] = await Promise.allSettled([readAbout(transport), readComputers(transport), readNetworks(transport)])
   if (aboutResult.status === 'fulfilled') {
     about.value = aboutResult.value
     state.value = about.value.state === 'running' ? 'running' : about.value.state === 'stopping' ? 'stopping' : 'unknown'
@@ -39,17 +41,18 @@ async function readHeader(): Promise<void> {
   }
   if (computersResult.status === 'fulfilled') computers.value = computersResult.value
   else if ((computersResult.reason as RadioError).message === noNetwork) computers.value = null
+  if (networksResult.status === 'fulfilled') networks.value = networksResult.value
 }
 onMounted(readHeader)
 </script>
 
 <template>
   <div class="radio-screen">
-    <Header v-model:tab="tab" :state="state" :about="about" :computers="computers" />
+    <Header v-model:tab="tab" :state="state" :about="about" :computers="computers" :networks="networks" />
     <section class="radio-view" :data-tab="tab">
       <Rooms v-if="tab === 'rooms'" :on-start-radio="props.onStartRadio" @log="tab = 'status'" @panel="openPanel" />
       <Panels v-else-if="tab === 'deliberations'" v-model:panel="panel" :on-start-radio="props.onStartRadio" @log="tab = 'status'" />
-      <Computers v-else-if="tab === 'computers'" :apps="appNames" :on-start-radio="props.onStartRadio" @changed="readHeader" @log="tab = 'status'" />
+      <Networks v-else-if="tab === 'networks'" :apps="appNames" :computers="computers" :on-start-radio="props.onStartRadio" @changed="readHeader" @log="tab = 'status'" />
       <Status v-else-if="tab === 'status'" :on-restart-radio="props.onRestartRadio" :on-open-log="props.onOpenLog" @restarted="readHeader" />
     </section>
   </div>

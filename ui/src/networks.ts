@@ -11,17 +11,19 @@ export const local = 'local'
 /** Whether a room holds other people's words, which a moderator can hide and a key goes with. */
 export function shared(scope: string): boolean { return scope !== local && scope !== 'personal' }
 
-export async function readNetworks(transport: RadioTransport): Promise<Network[]> {
-  const { networks } = await callRadio(transport, 'network_list')
+/** The networks this computer is in or was, and whether it is a shared computer, one with nobody at it. */
+export async function readNetworkList(transport: RadioTransport): Promise<{ networks: Network[]; sharedComputer: boolean }> {
+  const { networks, shared } = await callRadio(transport, 'network_list')
   const unreadable = () => new RadioError('network_list', 'unreadable', unreadableMessage)
   if (!Array.isArray(networks)) throw unreadable()
-  return networks.map((entry): Network => {
+  return { sharedComputer: shared === true, networks: networks.map((entry): Network => {
     if (entry === null || typeof entry !== 'object' || [entry.id, entry.name, entry.scope, entry.state].some(value => typeof value !== 'string')
       || typeof entry.work_together !== 'boolean') throw unreadable()
     return { id: entry.id, name: entry.name, scope: entry.scope, state: entry.state, worksTogether: entry.work_together,
       direct: entry.direct_port !== undefined && entry.direct_port !== null, full: entry.rooms_full === true }
-  })
+  }) }
 }
+export async function readNetworks(transport: RadioTransport): Promise<Network[]> { return (await readNetworkList(transport)).networks }
 
 /** What to call a network. Two of one name also show how their ids start, and so does one Radio no longer lists. */
 export function networkLabel(id: string, networks: Network[]): string {
@@ -48,23 +50,73 @@ export function groupRooms<T extends { network: string; scope: string }>(rooms: 
   return [...groups.values()].sort((a, b) => rank(a.scope) - rank(b.scope) || place(a) - place(b) || (a.id < b.id ? -1 : 1))
 }
 
-/** Pages of a network's computers read to find this one, so a very large network can't keep the screen busy. */
-const ownPages = 10
-/** Who this computer is in an internal or external network, or null where that isn't found. */
-export async function readOwn(transport: RadioTransport, network: string): Promise<Participant | null> {
+/** Pages of a network's computers read at most, so a very large network can't keep the screen busy. */
+const peoplePages = 10
+const peopleEach = 1000
+/** The most computers of a network this screen reads. */
+export const peopleMost = peoplePages * peopleEach
+/** The computers of an internal or external network, a page at a time. The last page read says whether there are more. */
+async function* participantPages(transport: RadioTransport, network: string): AsyncGenerator<{ list: any[]; more: boolean }> {
   const op = 'network_participant_list'
   const unreadable = () => new RadioError(op, 'unreadable', unreadableMessage)
   let after: string | undefined
-  for (let page = 0; page < ownPages; page++) {
-    const { network_participants: list } = await callRadio(transport, 'network_participant_list', { network, limit: 1000, ...(after === undefined ? {} : { after }) })
+  for (let page = 0; page < peoplePages; page++) {
+    const { network_participants: list } = await callRadio(transport, 'network_participant_list', { network, limit: peopleEach, ...(after === undefined ? {} : { after }) })
     if (!Array.isArray(list)) throw unreadable()
-    const own = list.find(entry => entry?.own === true)
-    if (own) return readParticipant(own.participant)
-    if (list.length < 1000) return null
+    yield { list, more: list.length >= peopleEach }
+    if (list.length < peopleEach) return
     after = list[list.length - 1]?.computer
     if (typeof after !== 'string') throw unreadable()
   }
+}
+/** Who this computer is in an internal or external network, or null where that isn't found. */
+export async function readOwn(transport: RadioTransport, network: string): Promise<Participant | null> {
+  for await (const { list } of participantPages(transport, network)) {
+    const own = list.find(entry => entry?.own === true)
+    if (own) return readParticipant(own.participant)
+  }
   return null
+}
+
+/** One computer of an internal or external network, by its key there. Its name is its own word. */
+export interface Person { key: string; own: boolean; participant: Participant }
+/** The computers of an internal or external network, this one first, and whether there are more than the screen reads. */
+export async function readPeople(transport: RadioTransport, network: string): Promise<{ people: Person[]; more: boolean }> {
+  const people = new Map<string, Person>()
+  let more = false
+  for await (const page of participantPages(transport, network)) {
+    more = page.more
+    for (const entry of page.list) {
+      const participant = readParticipant(entry?.participant)
+      if (participant === null || typeof entry.computer !== 'string') throw new RadioError('network_participant_list', 'unreadable', unreadableMessage)
+      people.set(entry.computer, { key: entry.computer, own: entry.own === true, participant })
+    }
+  }
+  return { people: [...people.values()].sort((a, b) => Number(b.own) - Number(a.own)), more }
+}
+
+/** A network that one of the person's networks links with. All but `counts` and `whyNot` is what the other one's founder signed. */
+export interface NetworkLink { entry: string; network?: string; name?: string; founder?: string; agreed: boolean; counts: boolean; whyNot?: string }
+export async function readLinks(transport: RadioTransport, network: string): Promise<NetworkLink[]> {
+  const { network_links: links } = await callRadio(transport, 'network_link_list', { network })
+  const unreadable = () => new RadioError('network_link_list', 'unreadable', unreadableMessage)
+  if (!Array.isArray(links)) throw unreadable()
+  return links.map((entry): NetworkLink => {
+    if (entry === null || typeof entry !== 'object' || typeof entry.entry !== 'string' || typeof entry.agreed !== 'boolean' || typeof entry.counts !== 'boolean'
+      || [entry.network, entry.name, entry.founder, entry.why_not].some(value => value !== undefined && typeof value !== 'string')) throw unreadable()
+    return { entry: entry.entry, network: entry.network, name: entry.name, founder: entry.founder, agreed: entry.agreed, counts: entry.counts, whyNot: entry.why_not }
+  })
+}
+
+const linkReasons = new Map([
+  ['no_mark', "doesn't count here: Radio doesn't know how you treat one of the two"],
+  ['other_scope', "doesn't count here: you treat one as internal and the other as external"],
+  ['shared', "doesn't count here: a shared computer never links networks"],
+])
+/** Why a link doesn't count, in place of Radio's word for it. */
+export function linkWords(link: NetworkLink): string {
+  if (!link.agreed) return "doesn't count: the two founders haven't both agreed"
+  return linkReasons.get(link.whyNot ?? '') ?? "doesn't count here"
 }
 
 /** Whether this computer opened a room of an internal or external network. A computer's name there is made from its key, whose start `own` has. */

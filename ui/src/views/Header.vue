@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { TButton, TStatus } from 'tabler-vue'
-import { IconMessages, IconScale, IconDevices, IconFileText } from '@tabler/icons-vue'
+import { IconMessages, IconScale, IconUsersGroup, IconFileText } from '@tabler/icons-vue'
 import type { About, Computer } from '../transport'
+import type { Network } from '../networks'
 import type { HeaderState, RadioTab } from '../tabs'
 import { useRadioWords } from '../words'
 import RadioMark from './RadioMark.vue'
 
-const props = defineProps<{ state: HeaderState; about: About | null; computers: Computer[] | null; tab: RadioTab }>()
+const props = defineProps<{ state: HeaderState; about: About | null; computers: Computer[] | null; networks: Network[]; tab: RadioTab }>()
 const emit = defineEmits<{ 'update:tab': [tab: RadioTab] }>()
 const words = useRadioWords()
 const statuses = {
@@ -21,13 +22,15 @@ const status = computed(() => statuses[props.state])
 const tabs = computed(() => [
   { key: 'rooms', label: 'Rooms', icon: IconMessages },
   { key: 'deliberations', label: words.deliberations, icon: IconScale },
-  { key: 'computers', label: 'Computers', icon: IconDevices },
+  { key: 'networks', label: 'Networks', icon: IconUsersGroup },
   { key: 'status', label: 'Status and log', icon: IconFileText },
 ] satisfies { key: RadioTab; label: string; icon: typeof IconMessages }[])
 const detail = computed(() => {
   const parts: string[] = []
   if (props.about !== null) parts.push(`Version ${props.about.version}`)
-  if (props.computers !== null) {
+  const networks = props.networks.filter(network => network.state === 'member')
+  if (networks.some(network => network.scope !== 'personal')) parts.push(`${networks.length} ${networks.length === 1 ? 'network' : 'networks'}`)
+  else if (props.computers !== null) {
     const count = props.computers.filter((computer) => computer.state === 'accepted').length
     parts.push(count === 0 ? `${words.thisComputer} only`
       : `${words.thisComputer} and ${count} other ${count === 1 ? 'computer' : 'computers'}`)

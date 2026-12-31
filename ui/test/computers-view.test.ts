@@ -143,14 +143,14 @@ it('keeps a code on a refused cancel then closes after a successful revoke', asy
   let fail = true; const { w, fake } = await pairing({ code_revoke: () => fail ? { ok: false, error: 'not allowed' } : fixture('21-code_revoke') })
   await button(w, 'Cancel this code').trigger('click'); await flushPromises()
   expect(fake.calls.at(-1)).toEqual({ op: 'code_revoke', request: { id: 'join-id' } }); expect(w.get('.alert-danger').text()).toBe('not allowed'); expect(w.text()).toContain('rj1.secret-code')
-  fail = false; await button(w, 'Cancel this code').trigger('click'); await flushPromises(); expect(w.find('.font-monospace').exists()).toBe(false); expect(w.find('.col-lg-4').exists()).toBe(false)
+  fail = false; await button(w, 'Cancel this code').trigger('click'); await flushPromises(); expect(w.find('.font-monospace').exists()).toBe(false); expect(w.find('.pairing').exists()).toBe(false)
 })
 it('expires a code, removes the secret, and makes another', async () => {
   const { w, fake } = await pairing({ code_create: { ...code(), expires_at: 2005 } })
   expect(w.text()).toContain('Expires in 1 minute.'); await tick(); expect(w.text()).not.toContain('rj1.secret-code'); expect(w.text()).toContain('This code has expired.')
   expect(fake.calls.some(c => c.op === 'code_revoke')).toBe(false)
   await button(w, 'Make a new code').trigger('click'); await flushPromises(); expect(fake.calls.filter(c => c.op === 'code_create')).toHaveLength(2)
-  await button(w, 'Close').trigger('click'); expect(w.find('.col-lg-4').exists()).toBe(false)
+  await button(w, 'Close').trigger('click'); expect(w.find('.pairing').exists()).toBe(false)
 })
 it('revokes a shown code on unmount but never without one', async () => {
   const { w, fake } = await pairing(); w.unmount(); await flushPromises(); expect(fake.calls.at(-1)).toEqual({ op: 'code_revoke', request: { id: 'join-id' } })
@@ -165,7 +165,7 @@ it('revokes a code whose creation finishes after unmount', async () => {
 it.each([{ ok: false, error: 'not in a fleet' }, 'unreachable', { ok: true, code: 12 }])('shows a failed code creation %j and Close', async answer => {
   const { w } = await pairing({ code_create: answer as any }); expect(w.find('.alert-danger').exists()).toBe(true)
   if (typeof answer === 'object' && answer.ok === false) expect(w.text()).toContain('not in a fleet')
-  await button(w, 'Close').trigger('click'); expect(w.find('.col-lg-4').exists()).toBe(false)
+  await button(w, 'Close').trigger('click'); expect(w.find('.pairing').exists()).toBe(false)
 })
 it('reads each app and shows newest files as text', async () => {
   const entry = fixture('90-deliveries').deliveries[0]
@@ -264,14 +264,14 @@ it('keeps pairing through an unreachable poll and recovery until the code is can
   const { w, fake } = await pairing({ computer_list: () => fail ? 'unreachable' : fixture('23-computer_list') })
   expect(w.get('.font-monospace').text()).toBe('rj1.secret-code')
   fail = true; await tick()
-  expect(w.find('.col-lg-4').exists()).toBe(true)
+  expect(w.find('.pairing').exists()).toBe(true)
   expect(w.get('.font-monospace').text()).toBe('rj1.secret-code')
   fail = false; await tick()
-  expect(w.find('.col-lg-4').exists()).toBe(true)
+  expect(w.find('.pairing').exists()).toBe(true)
   expect(w.get('.font-monospace').text()).toBe('rj1.secret-code')
   expect(fake.calls.some(call => call.op === 'code_revoke')).toBe(false)
   await button(w, 'Cancel this code').trigger('click'); await flushPromises()
-  expect(w.find('.col-lg-4').exists()).toBe(false)
+  expect(w.find('.pairing').exists()).toBe(false)
   expect(fake.calls).toContainEqual({ op: 'code_revoke', request: { id: 'join-id' } })
   expect(fake.calls.filter(call => call.op === 'code_create')).toHaveLength(1)
   expect(button(w, 'Add a computer').attributes('disabled')).toBeUndefined()
@@ -328,7 +328,7 @@ it('disables Add while a code is shown and enables it when the card closes', asy
   expect(w.find('.font-monospace').exists()).toBe(true)
   expect(button(w, 'Add a computer').attributes('disabled')).toBeDefined()
   await button(w, 'Cancel this code').trigger('click'); await flushPromises()
-  expect(w.find('.col-lg-4').exists()).toBe(false)
+  expect(w.find('.pairing').exists()).toBe(false)
   expect(button(w, 'Add a computer').attributes('disabled')).toBeUndefined()
 })
 it.each([{ ok: true }, { ok: false, error: 'not allowed' }])('keeps a new code when an expired codes slow cancel finishes with %j', async answer => {
@@ -343,7 +343,7 @@ it.each([{ ok: true }, { ok: false, error: 'not allowed' }])('keeps a new code w
   finish(answer); await flushPromises()
   expect(w.find('[role="alert"]').exists()).toBe(false)
   expect(w.text()).toContain('rj1.new-code')
-  expect(w.find('.col-lg-4').exists()).toBe(true)
+  expect(w.find('.pairing').exists()).toBe(true)
 })
 function aboutNamed(name: unknown) { const answer = fixture('100-about'); answer.about.name = name; return answer }
 it('names this computer from about, badged with the host\'s word for it', async () => {

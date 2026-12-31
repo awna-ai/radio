@@ -1,0 +1,37 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { networkLabel } from '../networks'
+import { radioTransport, type Computer } from '../transport'
+import { useNetworks } from './useNetworks'
+import Computers from './Computers.vue'
+import NetworkLinks from './NetworkLinks.vue'
+import NetworkList from './NetworkList.vue'
+import NetworkPage from './NetworkPage.vue'
+import NotRunning from './NotRunning.vue'
+import WhatGoesWhere from './WhatGoesWhere.vue'
+const props = defineProps<{ apps: string[]; /** The person's other computers, or null in no network of theirs. */ computers: Computer[] | null; onStartRadio?: () => unknown }>()
+const emit = defineEmits<{ changed: []; log: [] }>()
+const { networks, personal, others, shown, sharedComputer, error, details, select } = useNetworks(radioTransport.useBackend(), () => emit('changed'))
+const all = computed(() => networks.value ?? [])
+const label = computed(() => shown.value ? networkLabel(shown.value.id, all.value) : '')
+const links = computed(() => personal.value ? details.value.get(personal.value.id) : undefined)
+</script>
+
+<template>
+  <NotRunning v-if="networks === null && error?.kind === 'unreachable'" :error="error" what="Networks" description="Your networks are saved, but none can connect until Radio starts again." :on-start-radio="onStartRadio" @log="emit('log')" />
+  <template v-else>
+    <WhatGoesWhere />
+    <div class="row row-cards">
+      <div class="col-12 col-lg-4">
+        <NetworkList :networks="all" :personal="personal" :others="others" :computers="props.computers" :details="details" :selected="shown?.id ?? null" :loading="networks === null && error === null" :error="error?.message ?? null" @select="select" />
+      </div>
+      <div class="col-12 col-lg-8">
+        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" />
+        <template v-else>
+          <Computers :apps="props.apps" :shared="sharedComputer" :on-start-radio="onStartRadio" @changed="emit('changed')" @log="emit('log')" />
+          <NetworkLinks v-if="personal" class="mt-3" :network="personal" label="Your personal network" :networks="all" :links="links?.links" :error="links?.linksError ?? null" />
+        </template>
+      </div>
+    </div>
+  </template>
+</template>

@@ -105,7 +105,7 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
   })
 
   it('shows this computer', async () => {
-    await open('Computers')
+    await open('Networks')
     await until(() => {
       expect(wrapper.get('tbody tr').text()).toContain('test-host')
       expect(wrapper.get('td[colspan="4"]').text()).toContain('in no network of yours')
@@ -116,7 +116,7 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
 
   it('makes and cancels a code once this computer is in a network of its own', async () => {
     await app('fleet_init', { name: 'home' })
-    await open('Computers')
+    await open('Networks')
     await until(() => expect(wrapper.get('td[colspan="4"]').text()).toBe('No other computers yet. Add one with a code.'))
     await named('button', 'Add a computer').trigger('click')
     await until(() => expect(wrapper.text()).toContain('Works once. Expires in 15 minutes.'))
@@ -149,6 +149,19 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     await until(() => expect(wrapper.get('.col-lg-8 .card-header').text()).toContain('grove'))
     expect(wrapper.find('.alert-danger').exists()).toBe(false)
     await until(() => expect(wrapper.get('.col-lg-8 .card-footer .form-hint').text()).toContain('has no name in'))
+  })
+
+  it('shows a network’s page: how it is treated, who is in it and what it links with', async () => {
+    await open('Networks')
+    await until(() => expect(named('.network-list .list-group-item', 'grove').text()).toContain('1 computer · Relay only'))
+    expect(named('.network-list .list-group-item', 'Your computers').text()).toContain('Personal')
+    await named('.network-list .list-group-item', 'grove').trigger('click')
+    await until(() => {
+      const page = wrapper.get('.network-page').text()
+      for (const said of ['Internal', 'This computer has no name in', 'no name', 'this computer', 'None.', 'Off.']) expect(page).toContain(said)
+      expect(wrapper.get('.network-page .list-group-item .font-monospace').text()).toMatch(/^[0-9a-f]{16}$/)
+    })
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
   })
 
   it('opens a room among the person’s own computers and posts in it, and only there', async () => {

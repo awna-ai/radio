@@ -40,8 +40,8 @@ describe('Radio’s screen', () => {
     await flushPromises()
     expect(detail(wrapper)).toBe('Version 0.0.0')
   })
-  it('hands the Computers tab the host’s place to start a network', async () => {
-    const wrapper = screen(fixtureTransport({ computer_list: { ok: false, error: 'not in a fleet' } }), { tab: 'computers', words: { ...words, networkStart: 'Networks in the app' } })
+  it('hands the Networks tab the host’s place to start a network', async () => {
+    const wrapper = screen(fixtureTransport({ computer_list: { ok: false, error: 'not in a fleet' } }), { tab: 'networks', words: { ...words, networkStart: 'Networks in the app' } })
     await flushPromises()
     expect(wrapper.get('td[colspan="4"]').text()).toContain('use Networks in the app.')
   })
@@ -119,22 +119,22 @@ describe('Radio’s screen', () => {
   })
   it('shows four navigation tabs and the rooms region', () => {
     const wrapper = screen()
-    expect(tabs(wrapper).map((tab) => tab.text())).toEqual(['Rooms', 'Panels', 'Computers', 'Status and log'])
+    expect(tabs(wrapper).map((tab) => tab.text())).toEqual(['Rooms', 'Panels', 'Networks', 'Status and log'])
     expect(tabs(wrapper).map((tab) => tab.attributes('aria-current'))).toEqual(['page', undefined, undefined, undefined])
     expect(tabs(wrapper).map((tab) => tab.classes().includes('active'))).toEqual([true, false, false, false])
     expect(wrapper.get('section.radio-view').attributes('data-tab')).toBe('rooms')
     expect(wrapper.get('section.radio-view').text()).toBe('RoomsLoading rooms…')
   })
-  it('selects computers and emits the model update only when the tab changes', async () => {
+  it('selects networks and emits the model update only when the tab changes', async () => {
     const wrapper = screen()
     await tabs(wrapper)[0].trigger('click')
     expect(wrapper.emitted('update:tab')).toBeUndefined()
     await tabs(wrapper)[2].trigger('click')
-    expect(wrapper.emitted('update:tab')).toEqual([['computers']])
+    expect(wrapper.emitted('update:tab')).toEqual([['networks']])
     expect(tabs(wrapper)[2].classes()).toContain('active')
     expect(tabs(wrapper)[2].attributes('aria-current')).toBe('page')
     expect(tabs(wrapper)[0].attributes('aria-current')).toBeUndefined()
-    expect(wrapper.get('section').attributes('data-tab')).toBe('computers')
+    expect(wrapper.get('section').attributes('data-tab')).toBe('networks')
   })
   it('selects status with the header button', async () => {
     const wrapper = screen()
@@ -149,7 +149,7 @@ describe('Radio’s screen', () => {
     const wrapper = screen(fixtureTransport(), { tab: 'status' })
     expect(tabs(wrapper)[3].classes()).toContain('active')
     expect(wrapper.get('section').attributes('data-tab')).toBe('status')
-    await wrapper.setProps({ tab: 'computers' })
+    await wrapper.setProps({ tab: 'networks' })
     expect(tabs(wrapper)[2].classes()).toContain('active')
   })
   it('uses the host’s words and updates them when the prop changes', async () => {
@@ -176,15 +176,15 @@ describe('Radio’s screen', () => {
   })
 })
 
-it('renders Computers and Status views and routes the computers log action', async () => {
-  const wrapper = screen(fixtureTransport({ computer_list: 'unreachable' }), { tab: 'computers' }); await flushPromises()
+it('renders Networks and Status views and routes the computers log action', async () => {
+  const wrapper = screen(fixtureTransport({ computer_list: 'unreachable' }), { tab: 'networks' }); await flushPromises()
   expect(wrapper.text()).toContain('Your computers are saved, but none can connect until Radio starts again.')
   await wrapper.findAll('button').find(b => b.text() === 'See the log')!.trigger('click'); await flushPromises()
   expect(wrapper.get('.radio-view').attributes('data-tab')).toBe('status'); expect(wrapper.get('.datagrid').text()).toContain('State')
 })
 it('refreshes both header reads when a computer changes and when Radio restarts', async () => {
   const fake = fixtureTransport({ computer_list: { ok: true, computers: [{ id: 'birch-id', name: 'birch', state: 'pending' }] }, computer_accept: { ok: true, computer: { id: 'birch-id', name: 'birch', state: 'accepted' } }, log_read: { ok: true, log: { lines: [], cursor: 0, more: false, reset: false } } })
-  const wrapper = screen(fake, { tab: 'computers', onRestartRadio: () => undefined, onOpenLog: () => undefined, words: { ...words, offSwitch: 'Services in the app' } }); await flushPromises()
+  const wrapper = screen(fake, { tab: 'networks', onRestartRadio: () => undefined, onOpenLog: () => undefined, words: { ...words, offSwitch: 'Services in the app' } }); await flushPromises()
   expect(wrapper.find('.table-responsive').exists()).toBe(true)
   const before = fake.calls.filter(c => c.op === 'about').length
   await wrapper.findAll('button').find(b => b.text() === 'Accept')!.trigger('click'); await flushPromises()

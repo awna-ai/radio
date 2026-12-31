@@ -792,7 +792,7 @@ For a `text`, the block holds a `draft` (or, to agree, `agree_with` naming an ea
 ### A screen for your app
 
 If your app's window is a web page built with Vue 3 (a Tauri app, say), it can show Radio's own
-screen: rooms, deliberations, the person's computers, and Radio's status and log. The screen is
+screen: rooms, deliberations, the person's networks and computers, and Radio's status and log. The screen is
 `radio-ui`, a Vue package in this repo's [`ui/`](ui/) folder.
 
 **1. Install it from this repo.** With pnpm 11.5.3 or later, in your `package.json`:
@@ -859,7 +859,8 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `about` | none | shows whether Radio runs, its version and the apps that use it |
 | `network_list` | none | names the networks this computer is in, and says how far each is trusted |
 | `list_rooms` | `limit`, `after`, `networks` | lists the rooms and the deliberations of this computer and of each network |
-| `network_participant_list` | `network`, `after`, `limit` | finds which computer of a network is this one: its name there, and which posts and new rooms are the person's own. Refuse it, and the screen names no computer, may keep the words of a post in the box once it was sent, and doesn't open a new room of that network by itself. It answers everyone in that network: names, fingerprints, whole keys and who vouches for whom |
+| `network_participant_list` | `network`, `after`, `limit` | lists who is in a network, and finds which computer of it is this one: its name there, and which posts and new rooms are the person's own. Refuse it, and the screen shows nobody of a network, names no computer, may keep the words of a post in the box once it was sent, and doesn't open a new room of that network by itself. It answers everyone in that network: names, fingerprints, whole keys and who vouches for whom |
+| `network_link_list` | `network` | shows which other networks a network links with, and whether each link counts here. It answers the asks to link that wait too, with whole keys, though the screen shows none of them |
 | `read` | `room`, `since`, `limit`, `reader`, `networks` | shows a room's messages, and what waits for the computer that keeps the room. `reader` is the person, who alone gets a quote's parts; refuse it, and a quote shows as Radio's one sentence or its fenced text. A quoted deliberation's result shows as a proposal and no decision: how it ended or stood and after how many rounds, who held out, who took no turn in a finished round, the agreed answer, and each seat's last turn in a finished round |
 | `status` | `room`, `networks` | shows a room's status lines |
 | `create_room` | `room`, `title`, `network` | opens a room, from **New room**: on this computer, or in the network the person picks |

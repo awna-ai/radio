@@ -1872,7 +1872,14 @@ and accepted gaps are recorded above; per-network endpoints and live member remo
   or Ctrl/Cmd+Enter, never a `deliberation_turn` or a step, into a network's room as the Rooms view posts. It shows a network's deliberations
   with the same place, warning and writers as the Rooms view. The list asks a closed panel's state
   again only when its room has new messages.
-- The screen's Computers and Status views render every string from Radio as text (computer names,
+- The screen's Networks view only reads, but for the person's own computers (below). It sends `network_list` every five seconds, and `network_participant_list`
+  and `network_link_list` for each network this computer is a member of once a minute, when the person opens it and when any network's row changes: at most
+  10 pages of 1,000 computers of each, 50 of them drawn at a time, and it says when there are more. It asks nothing about a network this computer left or was removed from. A computer's name
+  there stands in quotes it can't close, with its fingerprint, and *unverified* unless it is vouched for. A linked network's name is its founder's own word, so it
+  stands in quotes too, with the start of its id and its founder's fingerprint. It goes by the name the person knows only when the link counts here, since any other link may carry
+  the id of a network the person is in. Why a link doesn't count is said in this screen's words, and one it doesn't know is never shown.
+  `network_link_list` also answers the asks to link that wait, with whole keys; the view drops them. The view says that this computer is shared; Radio doesn't say which others are.
+- The screen's Networks and Status views render every string from Radio as text (computer names,
   file names and log lines can come from other computers). A join code is kept only in the view's
   memory, never stored, logged or emitted, is written to the clipboard only on a click, lives at most
   15 minutes, and the view revokes it, best effort,
@@ -2264,3 +2271,4 @@ missing objects, and reads ref names.
 - 2026-12-30: the personal link carries a room's secret with who was taken out, lifted messages, a linked network's hides and mutes and the comparing of secrets (N7, N8, D92, link minor 30, protocol minor 81), for a room shared between the personal network and one it links with and for no other. So a hide there reaches what the person's computers were already sent, and so does its undo. A shared computer resets all four, the person's own rooms take none, and an older Radio is sent none. What the home's own key signed stays unsent, as on other links (D89).
 - 2026-12-30: the screen lists and reads the rooms and deliberations of the person's networks (N2, N5, N7, N12): `network_list`, and `networks` on `list_rooms`, `read`, `status`, `deliberation_state` and `deliberation_result`, so an app that shows the screen forwards one more op and one more field. It shows each room's network and scope, whose computer wrote what, what a moderator hid, and a warning above an external room. It posts into none of them. Opens two gaps: a network that opens very many rooms can crowd the list, and an old hide shows only when the room is opened again. No protocol change.
 - 2026-12-30: two hostile doubles run in the gate, a member whose program is not Radio and a relay that does as it likes with what it carries (the list before N1). They found one gap wider than it was written: pushing a room of only old messages tells whether its id is held here and leaves nothing to see (the row on what a room's home can send). Tests only: no op, field or schema change.
+- 2026-12-31: the screen's Networks tab takes the place of Computers and shows each network's scope, connection, people and links (N7, N12): `network_link_list` is one more op an app that shows the screen forwards, so a script in its page can read which networks link with the person's, their founders' keys and the asks that wait. It changes no network. No protocol change.

@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { TStatus } from 'tabler-vue'
-import { IconDeviceDesktop, IconPlus } from '@tabler/icons-vue'
+import { IconDeviceDesktop, IconPlus, IconServer } from '@tabler/icons-vue'
 import { radioTransport, type Computer } from '../transport'
 import { useRadioWords } from '../words'
 import { formatWhen } from '../when'
 import { useComputers } from './useComputers'
 import NotRunning from './NotRunning.vue'
 import PairingCode from './PairingCode.vue'
+import ScopeBadge from './ScopeBadge.vue'
 import FilesReceived from './FilesReceived.vue'
-const props = defineProps<{ apps: string[]; onStartRadio?: () => unknown }>()
+const props = defineProps<{ apps: string[]; /** Whether this is a shared computer. Radio doesn't say which of the others are. */ shared?: boolean; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ changed: []; log: [] }>()
 const words = useRadioWords()
 const thisComputer = computed(() => words.thisComputer.charAt(0).toUpperCase() + words.thisComputer.slice(1))
@@ -47,9 +48,11 @@ function action(computer: Computer, label: string): void {
 <template>
   <NotRunning v-if="computers === null && error" :error="error" what="Computers" description="Your computers are saved, but none can connect until Radio starts again." :on-start-radio="onStartRadio" @log="emit('log')" />
   <div v-else class="row row-cards">
-    <div class="col-12 col-lg-8">
+    <!-- Above the list, since the networks stand beside it. -->
+    <div v-if="pairing" class="col-12 pairing"><PairingCode :key="pairingKey" @busy="pairingBusy = $event" @close="pairing = false; pairingBusy = false" /></div>
+    <div class="col-12">
       <div class="card">
-        <div class="card-header"><h3 class="card-title">Your computers</h3><div class="card-actions">
+        <div class="card-header"><h3 class="card-title">Your computers</h3><ScopeBadge v-if="!alone" scope="personal" class="ms-2" /><div class="card-actions">
           <button type="button" class="btn btn-primary btn-sm" :disabled="computers === null || alone || pairingBusy" @click="add"><IconPlus class="icon me-1" />Add a computer</button>
         </div></div>
         <div v-if="alert" :class="warning ? 'alert alert-warning m-3' : 'alert alert-danger m-3'" role="alert">{{ alert }}</div>
@@ -57,10 +60,10 @@ function action(computer: Computer, label: string): void {
         <div v-else class="table-responsive"><table class="table table-vcenter card-table">
           <thead><tr><th>Computer</th><th>Status</th><th>Last seen</th><th class="w-1"></th></tr></thead>
           <tbody>
-            <tr><td><IconDeviceDesktop class="icon me-2" /><template v-if="name !== null">{{ name }} <span class="badge bg-secondary-lt ms-1">{{ words.thisComputer }}</span></template><template v-else>{{ thisComputer }}</template></td><td><TStatus color="green" dot>Online</TStatus></td><td class="text-secondary">now</td><td></td></tr>
+            <tr><td><IconDeviceDesktop class="icon me-2" /><template v-if="name !== null">{{ name }} <span class="badge bg-secondary-lt ms-1">{{ words.thisComputer }}</span></template><template v-else>{{ thisComputer }}</template><span v-if="shared" class="badge bg-cyan-lt ms-1"><IconServer class="icon me-1" />shared computer</span></td><td><TStatus color="green" dot>Online</TStatus></td><td class="text-secondary">now</td><td></td></tr>
             <tr v-for="computer in computers" :key="computer.id">
               <td><IconDeviceDesktop class="icon me-2" /><span :title="computer.name === null ? computer.id : undefined">{{ computer.name ?? `${computer.id.slice(0, 12)}…` }}</span><div v-if="computer.state === 'pending'" class="text-secondary small">Key {{ computer.id.slice(0, 12) }}…<template v-if="computer.invitedBy"> · invited by {{ inviterName(computer.invitedBy) }}</template></div></td>
-              <td><TStatus :color="status(computer).color" dot>{{ status(computer).text }}</TStatus></td>
+              <td><TStatus :color="status(computer).color" dot class="text-nowrap">{{ status(computer).text }}</TStatus></td>
               <td class="text-secondary">{{ lastSeen(computer) }}</td>
               <td><div class="btn-list flex-nowrap">
                 <template v-if="confirming === computer.id">
@@ -83,9 +86,9 @@ function action(computer: Computer, label: string): void {
             </td></tr>
           </tbody>
         </table></div>
+        <div v-if="shared" class="card-footer text-secondary small">A shared computer, such as a home server, has nobody at it. It can also be in other people's own networks and in internal ones. It keeps each one apart and never passes anything between them.</div>
       </div>
       <FilesReceived :files="files" :error="filesError" :now="now" />
     </div>
-    <div v-if="pairing" class="col-12 col-lg-4"><PairingCode :key="pairingKey" @busy="pairingBusy = $event" @close="pairing = false; pairingBusy = false" /></div>
   </div>
 </template>

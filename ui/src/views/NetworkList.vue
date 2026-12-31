@@ -1,0 +1,53 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { IconBuilding, IconLink, IconLock, IconWorld } from '@tabler/icons-vue'
+import { networkLabel, peopleMost, type Network } from '../networks'
+import type { Computer } from '../transport'
+import type { NetworkDetail } from './useNetworks'
+import ScopeBadge from './ScopeBadge.vue'
+import WorksTogether from './WorksTogether.vue'
+const props = defineProps<{ networks: Network[]; personal: Network | null; others: Network[]; computers: Computer[] | null; details: Map<string, NetworkDetail>; selected: string | null; loading: boolean; error: string | null }>()
+const emit = defineEmits<{ select: [id: string | null] }>()
+const icons = { personal: { icon: IconLock, tone: 'bg-green-lt' }, internal: { icon: IconBuilding, tone: 'bg-azure-lt' } } as const
+function look(scope: string) { return Object.hasOwn(icons, scope) ? icons[scope as keyof typeof icons] : { icon: IconWorld, tone: 'bg-orange-lt' } }
+function count(of: number, more = false): string { return more ? `more than ${peopleMost.toLocaleString('en')} computers` : `${of} ${of === 1 ? 'computer' : 'computers'}` }
+function linked(id: string): boolean { return props.details.get(id)?.links?.some(link => link.counts) ?? false }
+interface Entry { id: string | null; label: string; scope: string; says: string[]; worksTogether: boolean; linked: boolean }
+const entries = computed(() => {
+  // Always there, since a computer in no network yet starts or joins its first one from here.
+  const own: Entry = { id: null, label: props.personal ? networkLabel(props.personal.id, props.networks) : 'Your computers', scope: props.personal ? 'personal' : '', worksTogether: false, linked: props.personal !== null && linked(props.personal.id),
+    says: props.personal ? [...(props.computers ? [count(props.computers.filter(computer => computer.state === 'accepted').length + 1)] : []), 'Direct'] : props.loading || props.error !== null ? [] : props.others.some(network => network.scope === 'personal') ? [] : ['No personal network yet'] }
+  return [own, ...props.others.map((network): Entry => {
+    const { id, scope } = network
+    const detail = props.details.get(id)
+    return { id, scope, label: networkLabel(id, props.networks), worksTogether: network.worksTogether, linked: linked(id),
+      says: network.state !== 'member' ? [network.state]
+        : [...(detail?.people ? [count(detail.people.length, detail.more)] : []), scope === 'personal' ? 'Direct' : network.direct ? 'Direct allowed' : 'Relay only'] }
+  })]
+})
+</script>
+
+<template>
+  <div class="card network-list">
+    <div class="card-header"><h3 class="card-title">Your networks</h3></div>
+    <div v-if="error" class="alert alert-danger m-3" role="alert">Your other networks can't be shown: {{ error }}</div>
+    <div class="list-group list-group-flush">
+      <button v-for="entry in entries" :key="entry.id ?? ''" type="button" class="list-group-item list-group-item-action"
+              :class="{ active: entry.id === selected }" :aria-current="entry.id === selected ? 'true' : undefined" @click="emit('select', entry.id)">
+        <div class="d-flex align-items-center gap-2">
+          <span class="avatar avatar-sm flex-shrink-0" :class="look(entry.scope || 'personal').tone"><component :is="look(entry.scope || 'personal').icon" class="icon" /></span>
+          <div class="flex-fill overflow-hidden">
+            <div class="fw-bold text-truncate"><bdi>{{ entry.label }}</bdi></div>
+            <div v-if="entry.says.length" class="text-secondary small">{{ entry.says.join(' · ') }}</div>
+          </div>
+          <div class="d-flex flex-column align-items-end gap-1">
+            <ScopeBadge v-if="entry.scope" :scope="entry.scope" />
+            <WorksTogether v-if="entry.worksTogether" />
+            <span v-if="entry.linked" class="badge bg-indigo-lt"><IconLink class="icon me-1" />linked</span>
+          </div>
+        </div>
+      </button>
+      <div v-if="loading" class="list-group-item text-secondary">Loading networks…</div>
+    </div>
+  </div>
+</template>

@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { IconArrowsExchange, IconLink, IconMessages, IconScale, IconMessagePlus } from '@tabler/icons-vue'
+import { IconLink, IconMessages, IconScale, IconMessagePlus } from '@tabler/icons-vue'
 import { TStatus } from 'tabler-vue'
 import type { ListedRoom } from './useRooms'
 import { useRadioWords } from '../words'
 import { formatWhen } from '../when'
 import { local, networkLabel, type Network, type RoomGroup } from '../networks'
 import ScopeBadge from './ScopeBadge.vue'
+import WorksTogether from './WorksTogether.vue'
 defineProps<{ groups: RoomGroup<ListedRoom>[]; networks: Network[]; selected: string | null; now: number }>()
 const emit = defineEmits<{ select: [key: string]; new: [] }>()
 const words = useRadioWords()
@@ -23,7 +24,7 @@ const words = useRadioWords()
           <span v-if="group.id === local" class="text-secondary small ms-auto">Only you, here</span>
           <template v-else>
             <ScopeBadge :scope="group.scope" />
-            <span v-if="group.network?.worksTogether" class="badge bg-teal-lt" title="Everyone turned on Work together: apps may act across this network, as on your own computers"><IconArrowsExchange class="icon me-1" />works together</span>
+            <WorksTogether v-if="group.network?.worksTogether" />
             <span v-if="group.network && group.network.state !== 'member'" class="text-secondary small ms-auto">{{ group.network.state }}</span>
           </template>
         </div>
