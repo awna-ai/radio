@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import RadioScreen from '../src/RadioScreen.vue'
 import { radioTransport } from '../src/transport'
+import { usePanel } from '../src/views/usePanel'
 import { useRooms } from '../src/views/useRooms'
 import { fixture, fixtureTransport } from './fake-transport'
 
@@ -37,6 +38,12 @@ function screen(fake: ReturnType<typeof radio>, tab: 'rooms' | 'deliberations' =
   const w = mount(RadioScreen, { props: { words, tab }, global: { provide: { [radioTransport.key as symbol]: fake } } })
   mounted.push(w)
   return w
+}
+/** Rooms with nothing drawn, since dozens of bubbles take seconds on a busy computer. */
+function undrawn(fake: ReturnType<typeof radio>) {
+  let rooms!: ReturnType<typeof useRooms>
+  mounted.push(mount({ setup() { rooms = useRooms(fake, () => 'sam'); return () => null } }))
+  return rooms
 }
 async function open(fake: ReturnType<typeof radio>, name: string) {
   const w = screen(fake); await flushPromises()
@@ -114,18 +121,19 @@ it('shows a hidden message as hidden, whatever kind it was, in the room and in t
 })
 it('takes a message away once a moderator hides it, and brings it back after an undo', async () => {
   const messages = { swap: Array.from({ length: 60 }, (_, i) => post(i + 1, `Reply ${i + 1}`, { participant: mara })) }
-  const w = await open(radio([room('garden', 'local', 'local'), room('swap', makers, 'external', { last_seq: 60 })], messages), 'swap')
+  const rooms = undrawn(radio([room('garden', 'local', 'local'), room('swap', makers, 'external', { last_seq: 60 })], messages)); await flushPromises()
+  await rooms.select(`${makers}/swap`)
+  const bodies = () => rooms.messages.value.map(message => message.body)
+  expect(bodies()).toHaveLength(50)
   const said = messages.swap[58]!
   messages.swap[58] = { ...said, hidden: true, author: { kind: 'hidden', name: 'Hidden' }, body: 'A moderator hid this message.' }
   messages.swap.splice(57, 1)
   await tick()
-  expect(w.text()).not.toContain('Reply 59')
-  expect(w.text()).not.toContain('Reply 58')
-  expect(w.text()).toContain('Reply 60')
-  expect(w.findAll('.chat-bubble')).toHaveLength(49)
+  expect(bodies().slice(-3)).toEqual(['Reply 57', 'A moderator hid this message.', 'Reply 60'])
+  expect(bodies()).toHaveLength(49)
   messages.swap[57] = said
   await tick()
-  expect(w.text()).toContain('Reply 59')
+  expect(bodies().slice(-3)).toEqual(['Reply 57', 'Reply 59', 'Reply 60'])
 })
 it('takes a hidden message out of the list too, within a minute', async () => {
   const messages = { swap: [post(1, 'Rude words', { participant: mara })] }
@@ -188,8 +196,7 @@ it('forgets no seen number while the networks’ rooms can’t be read', async (
 it('reads this computer’s rooms and the more trusted networks’ before a network that opened very many', async () => {
   const many = Array.from({ length: 498 }, (_, i) => room(`a${i}`, makers, 'external'))
   const fake = radio([...many, room('garden', 'local', 'local'), room('queue', studio, 'internal')])
-  let rooms!: ReturnType<typeof useRooms>
-  mounted.push(mount({ setup() { rooms = useRooms(fake, () => 'sam'); return () => null } }))
+  const rooms = undrawn(fake)
   await vi.waitFor(() => expect(rooms.openRoom.value?.id).toBe('garden'))
   const reads = fake.calls.filter(call => call.op === 'deliberation_state' || (call.op === 'read' && call.request?.limit === 1))
   expect(reads).toHaveLength(400)
@@ -258,4 +265,12 @@ it('lists a network’s deliberations with their network', async () => {
   const w = screen(radio(panelRoom(), {}, panelAnswers()), 'deliberations'); await flushPromises()
   expect(w.get('.list-group-item').text()).toContain('makers')
   expect(w.get('.list-group-item').text()).toContain('External')
+})
+it('titles a network’s deliberation from its own room, not from another network’s of the same id', async () => {
+  const rooms = [room('garden', 'local', 'local'), room('council', studio, 'internal', { title: 'Not this' }), room('council', makers, 'external', { title: 'Theirs' })]
+  const state = { ...fixture('47-deliberation_state'), room_network: makers }
+  let panel!: ReturnType<typeof usePanel>
+  mounted.push(mount({ setup() { panel = usePanel(radio(rooms, {}, { ...panelAnswers(), deliberation_state: state, read: { ok: true, messages: [], room_network: makers } }), 'council', () => 'sam', makers); return () => null } })); await flushPromises()
+  expect(panel.title.value).toBe('Theirs')
+  expect(panel.place.value).toMatchObject({ network: makers, scope: 'external' })
 })

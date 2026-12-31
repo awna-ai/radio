@@ -12,7 +12,7 @@ export interface QuotedResult {
   answer?: string | string[]
   /** The seats that held out, whom an agreement does not count. */
   holdouts: string[]
-  /** Every seat by its name, which no two share, one that took no turn too. */
+  /** Every seat by its name, one that took no turn too. In a quote brought into a network's room, seats Radio can't name there share one. */
   seats: string[]
 }
 /** Messages of another network's room, as Radio copied them when the person brought them in. All of it but the note is other people's words. */

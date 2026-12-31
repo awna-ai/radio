@@ -198,6 +198,15 @@ it('reads a quote without its parts when its result has neither an outcome nor a
   const [message] = await readMessages(fixtureTransport({ read: read(quote({ result: result({ outcome: undefined, answer: undefined }) })) }), 'garden', 'sam')
   expect(message).toMatchObject({ kind: 'quote', body: sentence }); expect(message).not.toHaveProperty('quote')
 })
+it('names a seat with no turn, though one that shares its name took one', async () => {
+  // Brought into a network's room, seats Radio may not name there are all called person.
+  const person = { kind: 'person', name: 'person' }
+  const parts = quote({ result: result({ authors: [person, person, { kind: 'helper', name: 'fern' }], holdouts: ['person', 'person'] }) })
+  parts.messages[0].author = person
+  const said = (await shown(parts)).get('.chat-bubble-body').text().replace(/\s+/g, ' ')
+  expect(said).toContain('No turn in a finished round: “person”')
+  expect(said).toContain('does not count them: “person”, “person”')
+})
 it('draws a quoted result as a proposal, with its answer, who held out and who took no turn', async () => {
   const w = await screen({ read: read(quote({ note: 'For the north bed', result: result({ holdouts: ['fern'] }) })) })
   const bubble = w.get('.chat-bubble')

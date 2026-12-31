@@ -21,7 +21,12 @@ function cameTo({ outcome, rounds }: QuotedResult): string {
 }
 /** The seats that said nothing in the rounds that had finished, which Radio quotes the last turns of. */
 function silent({ messages }: Quote, { seats }: QuotedResult): string[] {
-  return seats.filter(seat => !messages.some(said => said.author.name === seat))
+  const spoke = messages.map(said => said.author.name)
+  return seats.filter(seat => {
+    const index = spoke.indexOf(seat)
+    if (index >= 0) spoke.splice(index, 1)
+    return index < 0
+  })
 }
 </script>
 
@@ -31,8 +36,8 @@ function silent({ messages }: Quote, { seats }: QuotedResult): string[] {
     <p v-if="message.quote.note" class="text-break">{{ message.quote.note }}</p>
     <template v-if="message.quote.result">
       <p>A proposal, not a decision. {{ cameTo(message.quote.result) }}</p>
-      <p v-if="message.quote.result.holdouts.length" class="text-break">Held out, so an agreement does not count them: <template v-for="(name, index) in message.quote.result.holdouts" :key="name">{{ index ? ', ' : '' }}<bdi>{{ inQuotes(name) }}</bdi></template></p>
-      <p v-if="silent(message.quote, message.quote.result).length" class="text-break">No turn in a finished round: <template v-for="(name, index) in silent(message.quote, message.quote.result)" :key="name">{{ index ? ', ' : '' }}<bdi>{{ inQuotes(name) }}</bdi></template></p>
+      <p v-if="message.quote.result.holdouts.length" class="text-break">Held out, so an agreement does not count them: <template v-for="(name, index) in message.quote.result.holdouts" :key="index">{{ index ? ', ' : '' }}<bdi>{{ inQuotes(name) }}</bdi></template></p>
+      <p v-if="silent(message.quote, message.quote.result).length" class="text-break">No turn in a finished round: <template v-for="(name, index) in silent(message.quote, message.quote.result)" :key="index">{{ index ? ', ' : '' }}<bdi>{{ inQuotes(name) }}</bdi></template></p>
       <template v-if="message.quote.result.answer !== undefined">
         <div class="subheader mb-1">Answer</div>
         <blockquote class="blockquote text-break">
