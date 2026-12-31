@@ -63,7 +63,7 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
   }
   /** One network after another, the one the person looks at first. The next poll goes on with the others while one is slow. */
   async function readDue(): Promise<void> {
-    while (!stopped) {
+    while (!stopped && !error.value) {
       const waiting = (networks.value ?? []).filter(network => !reading.has(network.id) && due(network).length > 0)
       const first = waiting.find(network => network.id === selected.value) ?? waiting[0]
       if (!first) break

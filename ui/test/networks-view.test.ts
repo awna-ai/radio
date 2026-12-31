@@ -389,6 +389,22 @@ it('asks nothing about each network while Radio is away, and shows them all agai
   expect(entry(w, 'makers').text()).toContain('linked')
 })
 
+it('stops going through the networks when Radio goes away meanwhile and each answer takes long to fail', async () => {
+  let armed = false; let away = false
+  const slowly = () => new Promise<'unreachable'>(resolve => { setTimeout(() => resolve('unreachable'), 5000) })
+  const answer = (good: Record<string, unknown>) => () => { if (away) return slowly(); return good }
+  const people4 = answer({ ok: true, network_participants: people })
+  const fake = radio({ network_list: answer({ ok: true, shared: false, networks: ['b', 'c', 'd', 'e'].map(letter => network(id(letter), `net-${letter}`, 'external')) }),
+    network_participant_list: () => { away = armed; return people4() }, network_link_list: answer({ ok: true, network_links: [], network_link_asks: [] }) })
+  await screen(fake)
+  const asks = () => asked(fake, 'network_participant_list').length + asked(fake, 'network_link_list').length
+  const before = asks()
+  armed = true; await tick(42)
+  expect(away).toBe(true)
+  // The one under way, and at most the one after it.
+  expect(asks() - before).toBeLessThanOrEqual(4)
+})
+
 it('keeps nothing of an answer from before a scope changed and changed back', async () => {
   let scope = 'external'; let asks = 0; let finish: (answer: Record<string, unknown>) => void = () => {}
   const w = await screen(radio({ network_list: () => ({ ok: true, shared: false, networks: [network(home, 'home', 'personal'), network(makers, 'makers', scope)] }),
