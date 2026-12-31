@@ -5,7 +5,7 @@ mod common;
 
 use common::{
     SHA, WAIT, bounded,
-    hostile::{Elsewhere, Gossiper, Squatter, closing_each},
+    hostile::{Elsewhere, Gossiper, Pourer, Squatter, closing_each},
 };
 use iroh::{EndpointAddr, TransportAddr};
 use radio_link::{
@@ -638,6 +638,44 @@ fn a_flooded_computer_still_hears_the_others() {
     assert_eq!(it.garden.told(&it.wren), Some(2));
 }
 
+/// A member that pours messages gets this much through in five seconds, and no more: the 1 MiB a
+/// computer has at first, then 64 KiB a second. The margin is for a slow machine.
+#[track_caller]
+fn held_to_the_rate(each: Option<u64>) {
+    let fleet = Fleet::new();
+    let wren = SecretKey::generate();
+    let garden = Computer::new(
+        &fleet,
+        SecretKey::generate(),
+        "garden",
+        &[(&wren, "wren", None)],
+        Limits::default(),
+    );
+    let elsewhere = Elsewhere::new();
+    let member = elsewhere.handle.block_on(Pourer::new(
+        wren.clone(),
+        fleet.id(),
+        garden.at(),
+        TOPIC_MESSAGE_MAX - 100,
+        each,
+    ));
+    within(WAIT, "nothing got through", || member.sent() > 0);
+    std::thread::sleep(Duration::from_secs(5));
+    let sent = member.sent();
+    assert!(sent < 2 << 20, "{sent} bytes got through");
+    assert!(sent > 512 << 10, "only {sent} bytes got through");
+}
+
+#[test]
+fn a_member_that_pours_is_held_to_the_rate() {
+    held_to_the_rate(None);
+}
+
+#[test]
+fn a_member_gets_no_more_through_on_many_connections() {
+    held_to_the_rate(Some(100 << 10));
+}
+
 #[test]
 fn invented_computers_are_never_dialed_and_hide_nobody() {
     let fleet = Fleet::new();
@@ -828,6 +866,35 @@ fn a_flood_measured() {
         "100 s later: memory {} KiB more",
         memory().saturating_sub(before)
     );
+}
+
+/// What it costs when the member writes the topic's frames itself, as fast as they are taken: the
+/// longest messages, then the shortest, which take the most memory for their length. Two computers
+/// are in this process, the one it sends to and the neighbour that one passes each message on to.
+/// `cargo test --release -p radio-link --test hostile_gossip -- --ignored --nocapture pours`.
+#[test]
+#[ignore]
+fn a_member_that_pours_measured() {
+    for length in [TOPIC_MESSAGE_MAX - 100, 8] {
+        let it = Flooded::new();
+        let (began, before) = (Instant::now(), memory());
+        let member = it.elsewhere.handle.block_on(Pourer::new(
+            it.wren.clone(),
+            it.fleet.id(),
+            it.garden.at(),
+            length,
+            None,
+        ));
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_secs(10));
+            eprintln!(
+                "{length} bytes each, after {:?}: {} KiB got through, memory {} KiB more",
+                began.elapsed(),
+                member.sent() >> 10,
+                memory().saturating_sub(before)
+            );
+        }
+    }
 }
 
 /// How often this computer dials a member that closes each connection as one it needs no more.

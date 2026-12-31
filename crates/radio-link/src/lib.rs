@@ -37,6 +37,7 @@ pub mod room_check;
 pub mod sim;
 pub mod status;
 pub mod topic;
+mod topic_rate;
 pub mod wire;
 pub mod work_together;
 pub use iroh::{EndpointId, RelayUrl, SecretKey};

@@ -1072,6 +1072,22 @@ also tries computers other members told it of, as 0.101 did, and now again on a 
 neighbour, or only one or two. Every one of these dials passes the gate. The messages between
 computers are the same, and a computer on 0.101 still links.
 
+Added 2026-12-31: one computer may bring in 1 MiB at once on its topic connections, and 64 KiB a second
+after that (`src/topic_rate.rs`). Gossip has no limit of its own and keeps each message for 30 seconds, so a
+member's computer could fill the memory of every other one. A fleet of 3,000 whose computers all announce
+as often as they may says about 1 KiB a second.
+
+- **QUIC holds the sender back, not gossip.** iroh-gossip has no place to look at a message before it keeps
+  it. But the gate sees every topic connection first, dialed or accepted. It takes away the room QUIC gives a
+  sender as data is read, and gives back once a second what came in, up to the rate.
+- **Held back, not cut off.** Every computer passes a flood on. If too much closed the connection, a member that
+  stays just under the rate with many computers could make honest ones cut each other off.
+- **A connection is closed once it was given 8 MiB back.** QUIC tells how many bytes came in packets, not how much
+  of a stream was read. So a computer that fills packets with nothing is given room it doesn't need yet, and this is
+  the most it can save up. The keep-alives of a quiet connection get there too, after some days, and then the two connect again.
+- **Not a shorter time in the cache.** Memory would still grow with the line's speed, and iroh-gossip wants
+  one value on every computer of a topic, which an older Radio wouldn't have.
+
 ## 2026-11-20: D28. A deliberation's round can be stepped with the seats that posted
 
 `deliberation_step` (protocol minor 13, additive within major 1) steps an open round with the

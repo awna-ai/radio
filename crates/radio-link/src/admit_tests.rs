@@ -99,6 +99,50 @@ async fn removal_during_handshake_closes_the_connection() {
     );
 }
 
+#[tokio::test]
+async fn a_topic_connection_is_counted_and_closed_by_its_rate() {
+    use crate::{endpoint::GOSSIP_ALPN, topic_rate::Line};
+    let bind = || async {
+        crate::endpoint::bind(
+            crate::SecretKey::generate(),
+            &["127.0.0.1:0".parse().unwrap()],
+            Arc::new(Gate::new(
+                Arc::new(Book(Standing::Accepted)),
+                Limits::default(),
+            )),
+        )
+        .await
+        .unwrap()
+    };
+    let (server, client) = tokio::join!(bind(), bind());
+    let addr = EndpointAddr::from(server.id()).with_ip_addr(server.bound_sockets()[0]);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (incoming, outgoing) = tokio::join!(
+            async { server.accept().await.unwrap().await.unwrap() },
+            async { client.connect(addr, GOSSIP_ALPN).await.unwrap() },
+        );
+        let line = incoming.weak_handle();
+        let before = line.received().unwrap();
+        let mut send = outgoing.open_uni().await.unwrap();
+        send.write_all(&[7; 20_000]).await.unwrap();
+        while line.received().unwrap() < before + 20_000 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        line.close();
+        assert_eq!(line.received(), None);
+        let closed = outgoing.closed().await;
+        assert!(
+            matches!(&closed, iroh::endpoint::ConnectionError::ApplicationClosed(close)
+                if close.error_code == crate::link::IDLE.into()),
+            "{closed:?}"
+        );
+    })
+    .await
+    .unwrap();
+    client.close().await;
+    server.close().await;
+}
+
 #[test]
 fn gossip_handshakes_only_keep_audited_accepted_members() {
     let key = iroh::SecretKey::generate().public();

@@ -12,14 +12,19 @@ use std::{
 use iroh::{
     EndpointAddr, EndpointId,
     endpoint::{
-        AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks, Side,
+        AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks, Side, VarInt,
         WeakConnectionHandle,
     },
 };
 
 use tokio::time::Instant;
 
-use crate::{endpoint::Alpns, fleet_db::FleetDb, link::REFUSED};
+use crate::{
+    endpoint::Alpns,
+    fleet_db::FleetDb,
+    link::REFUSED,
+    topic_rate::{self, TopicRates},
+};
 
 /// The most bytes read from a refusal's close reason.
 pub const REFUSAL_MAX: usize = 1024;
@@ -432,6 +437,7 @@ pub struct Gate {
     pub(crate) status: Option<Arc<crate::status::Status>>,
     /// Gossip dials started, answered or not.
     pub(crate) topic_dials: AtomicU64,
+    topic_rates: Arc<Mutex<TopicRates>>,
 }
 
 #[derive(Default)]
@@ -599,7 +605,32 @@ impl Gate {
             live: Mutex::new(Vec::new()),
             files: Arc::new(Mutex::new(Files::default())),
             topic_dials: AtomicU64::new(0),
+            topic_rates: Arc::default(),
         }
+    }
+
+    /// Whether this topic connection may stay, for what its computer sent there lately. One that
+    /// may is held to the rate from here on.
+    fn topic_opened(&self, connection: &Connection) -> bool {
+        let mut rates = self.topic_rates.lock().unwrap();
+        let idle = rates.is_empty();
+        let stays = rates.opened(
+            connection.remote_id(),
+            connection.weak_handle(),
+            Instant::now(),
+        );
+        if idle {
+            let rates = self.topic_rates.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(topic_rate::EVERY).await;
+                    if !rates.lock().unwrap().turn(Instant::now()) {
+                        return;
+                    }
+                }
+            });
+        }
+        stays
     }
 
     pub fn with_shared(mut self, shared: &Arc<Shared>) -> Self {
@@ -805,6 +836,14 @@ impl EndpointHooks for Gate {
             || (join && live.iter().filter(|entry| entry.join).count() >= self.limits.joins)
         {
             return refuse();
+        }
+        if Some(conn.alpn()) == self.alpns.gossip {
+            if !self.topic_opened(conn) {
+                return refuse();
+            }
+        } else {
+            // Every connection starts at the topic's window; no other one is held to it.
+            conn.set_receive_window(VarInt::MAX);
         }
         live.push(Live {
             key,

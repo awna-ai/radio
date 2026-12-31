@@ -220,6 +220,99 @@ async fn squat(connection: Connection, header: &[u8], inventing: Option<SocketAd
     }
 }
 
+/// A new message as a neighbour passes it on, `length` bytes long.
+fn news(nth: u64, length: usize) -> Vec<u8> {
+    let mut content = vec![9; length];
+    content[..8].copy_from_slice(&nth.to_be_bytes());
+    let mut bytes = vec![1, 0];
+    bytes.extend(blake3::hash(&content).as_bytes());
+    if length > 0x7f {
+        bytes.push(length as u8 | 0x80);
+    }
+    bytes.push(if length > 0x7f { length >> 7 } else { length } as u8);
+    bytes.extend(&content);
+    // For the whole topic, and no hop behind it.
+    bytes.extend([0, 0]);
+    bytes
+}
+
+/// A member that takes a place like a [`Squatter`] and then sends new messages of `length` bytes,
+/// each as soon as the connection takes it. With `each`, a connection is given up for a new one once
+/// that many bytes arrived on it.
+pub struct Pourer {
+    sent: Arc<AtomicU64>,
+    task: JoinHandle<()>,
+}
+
+impl Pourer {
+    /// Must be called on the runtime it is to go on in.
+    pub async fn new(
+        key: SecretKey,
+        fleet: &str,
+        to: EndpointAddr,
+        length: usize,
+        each: Option<u64>,
+    ) -> Self {
+        assert!((8..1 << 14).contains(&length), "one or two bytes of length");
+        let endpoint = endpoint(key, GOSSIP_ALPN, 100, MemoryLookup::new()).await;
+        let header = [topic_id(fleet).as_bytes().as_slice(), &[1]].concat();
+        let sent = Arc::new(AtomicU64::new(0));
+        let count = sent.clone();
+        let task = tokio::spawn(async move {
+            let mut nth = 0;
+            loop {
+                if let Ok(connection) = endpoint.connect(to.clone(), GOSSIP_ALPN).await {
+                    let _ = pour(connection, &header, length, each, &mut nth, &count).await;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        Self { sent, task }
+    }
+
+    /// How many bytes got through: those of a connection count once all of them did, or once it took
+    /// more than a connection takes that is then refused.
+    pub fn sent(&self) -> u64 {
+        self.sent.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Pourer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn pour(
+    connection: Connection,
+    header: &[u8],
+    length: usize,
+    each: Option<u64>,
+    nth: &mut u64,
+    sent: &AtomicU64,
+) -> Option<()> {
+    let mut send = connection.open_uni().await.ok()?;
+    send.write_all(&[frame(header), frame(&TAKE_ME)].concat())
+        .await
+        .ok()?;
+    let (mut here, mut counted) = (0, 0);
+    while each.is_none_or(|each| here < each) {
+        *nth += 1;
+        let bytes = frame(&news(*nth, length));
+        send.write_all(&bytes).await.ok()?;
+        here += bytes.len() as u64;
+        if each.is_none() && here > 256 << 10 {
+            sent.fetch_add(here - counted, Ordering::SeqCst);
+            counted = here;
+        }
+    }
+    // What is written waits here until the other side has it, which one that refuses never does.
+    send.finish().ok()?;
+    send.stopped().await.ok()?;
+    sent.fetch_add(here, Ordering::SeqCst);
+    Some(())
+}
+
 /// A member that closes each connection as one it needs no more, before a word is said on it.
 /// Counts them.
 pub async fn closing_each(key: SecretKey) -> (SocketAddr, Arc<AtomicU64>) {

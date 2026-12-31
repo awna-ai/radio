@@ -2569,6 +2569,7 @@ dependencies = [
 name = "radio-link"
 version = "0.4.0"
 dependencies = [
+ "blake3",
  "bytes",
  "data-encoding",
  "futures-core",

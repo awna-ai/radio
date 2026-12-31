@@ -307,6 +307,8 @@ pub(crate) async fn bind_with_lookup(
                 // Gossip opens one unidirectional stream per topic; this link has one topic.
                 .max_concurrent_uni_streams(1u32.into())
                 .datagram_receive_buffer_size(None)
+                // What a topic connection may bring in at first. The gate lifts it on the others.
+                .receive_window(crate::topic_rate::WINDOW.into())
                 .build(),
         )
         .hooks(Hooks(gate))
