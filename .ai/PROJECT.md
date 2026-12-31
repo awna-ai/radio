@@ -202,6 +202,11 @@ The link's property tests (`crates/radio-link/tests/properties.rs`, D21) run 256
 fixed seed. `RADIO_PROPERTY_CASES=100000 cargo test --locked -p radio-link --test properties` runs
 more, and `RADIO_PROPERTY_SEED=<n>` replays the seed a failure names.
 
+Two hostile doubles run in the gate (`.ai/SECURITY.md`, before N1): `crates/radio/src/server/hostile_tests.rs`
+has a member's key and writes its frames by hand to a real server, and
+`crates/radio-link/tests/common/hostile_relay.rs` is a relay that loses, holds back, repeats, reorders, alters
+or makes up what it carries. A new request or a new thing a relay can do gets its case there.
+
 The fuzz targets in `fuzz/` (`frame`, `records`, `join_code`, `network_code`) are never fuzzed by the gate. Fuzzing
 needs a nightly toolchain and `cargo-fuzz`; from the repo root:
 

@@ -1080,7 +1080,11 @@ pub(super) fn linked_over_the_link(fixture: &mut RecordPushFixture) -> String {
         let links = server.network_store(network).unwrap().linked_networks();
         links.unwrap().iter().any(|link| link.agreed)
     };
-    fixture.wait_for(|| agreed(&fixture.member, &orchard) && agreed(&fixture.member, &network));
+    fixture.wait_for(|| {
+        agreed(&fixture.member, &orchard)
+            && agreed(&fixture.member, &network)
+            && agreed(&fixture.founder, &network)
+    });
     orchard
 }
 

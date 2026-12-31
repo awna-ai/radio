@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 pub mod hostile;
+#[cfg(feature = "relay")]
+pub mod hostile_relay;
 
 use radio_link::{
     EndpointId, SecretKey,

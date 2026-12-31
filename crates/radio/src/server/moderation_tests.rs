@@ -3378,6 +3378,8 @@ fn a_hidden_status_line_disappears_without_a_push_and_undo_restores_it() {
 
 #[path = "blocks_tests.rs"]
 mod blocks_tests;
+#[path = "hostile_tests.rs"]
+mod hostile_tests;
 #[path = "network_quote_tests.rs"]
 mod network_quote_tests;
 #[path = "quote_result_tests.rs"]

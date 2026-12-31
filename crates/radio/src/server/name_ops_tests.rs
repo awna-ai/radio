@@ -57,7 +57,7 @@ fn page(
     Ok(answer.network_participants.unwrap())
 }
 
-fn list(server: &mut Server, network: &str) -> Vec<NetworkParticipant> {
+pub(super) fn list(server: &mut Server, network: &str) -> Vec<NetworkParticipant> {
     page(server, network, serde_json::json!({})).unwrap()
 }
 
