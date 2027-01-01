@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs'
+import { join } from 'node:path'
 import { mount } from '@vue/test-utils'
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { RadioScreen, radioTransport, type RadioTransport } from '../src/index'
@@ -6,6 +8,7 @@ import { askApprove, askDecline } from '../src/held'
 import { takeStep } from '../src/linking'
 import { askRelayMark } from '../src/relays'
 import { postAsPerson } from '../src/rooms'
+import { startNetwork } from '../src/starting'
 import { askDeleteKept, askMark, type Mark } from '../src/standing'
 import { daemon, startRadio, type LiveRadio } from './live-radio'
 import { refusal, screenOps } from './screen-ops'
@@ -119,18 +122,40 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     expect(wrapper.find('.alert').exists()).toBe(false)
   })
 
-  it('shows this computer', async () => {
+  it('says that this computer is in no network', async () => {
     await open('Networks')
     await until(() => {
-      expect(wrapper.get('tbody tr').text()).toContain('test-host')
-      expect(wrapper.get('td[colspan="4"]').text()).toContain('in no network of yours')
-      expect(wrapper.get('td[colspan="4"] code').text()).toBe('radio network init <name>')
+      expect(wrapper.get('.empty').text()).toContain('This computer is in no network yet')
     })
     expect(wrapper.find('.alert').exists()).toBe(false)
   })
 
+  it('starts a network from the screen, and says where Radio wrote its recovery key', async () => {
+    await open('Networks')
+    const start = async (button: string, name: string) => {
+      await until(() => named('button', button))
+      await named('button', button).trigger('click')
+      await until(() => expect(wrapper.find('form input[type=text]').exists()).toBe(true))
+      await wrapper.get('form input[type=text]').setValue(name)
+      await wrapper.get('form').trigger('submit')
+      await until(() => expect(wrapper.find('form').exists()).toBe(false))
+      expect(wrapper.get('[data-recovery-key] .card-title').text()).toBe(`${name} is started`)
+      return wrapper.get<HTMLInputElement>('[data-recovery-key] input[readonly]').element.value
+    }
+    // Radio answers a real path, and macOS keeps `/tmp` behind a link.
+    const home = realpathSync(radio.home)
+    const own = await start('Start a network', 'home')
+    expect(own).toBe(join(home, '.config/radio/recovery.key'))
+    const other = await start('Start', 'shed')
+    const { networks } = await app('network_list', {})
+    expect(networks).toMatchObject([{ name: 'home', scope: 'personal', state: 'member' }, { name: 'shed', scope: 'internal', state: 'member' }])
+    expect(other).toBe(join(home, '.config/radio/networks', `${networks[1].id}.recovery.key`))
+    // What the screen says of a refusal goes by these words.
+    await expect(startNetwork(transport, 'personal', 'home')).rejects.toThrow('already in a personal network')
+    await expect(startNetwork(transport, 'internal', 'Not a name')).rejects.toThrow('not a network name')
+  })
+
   it('makes and cancels a code once this computer is in a network of its own', async () => {
-    await app('fleet_init', { name: 'home' })
     await open('Networks')
     await until(() => expect(wrapper.get('td[colspan="4"]').text()).toBe('No other computers yet. Add one with a code.'))
     await named('button', 'Add a computer').trigger('click')

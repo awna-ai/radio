@@ -874,6 +874,7 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `network_link_mark` | `network`, `entry`, `scope` | says whether a network this computer isn't in is internal or external for the person. Radio asks the person first |
 | `network_link_decline` | `network`, `computer`, `entry` | drops one ask, at once |
 | `network_link_unlink` | `network`, `entry` | ends a link for everyone in both networks, or takes back an ask, at once |
+| `network_init` | `name`, `scope` | starts a network, from **Start a network**: the person's own, or an `internal` or `external` one. The screen then says where Radio wrote the recovery key, on that network's page, until the person says that the key is safe and its file gone |
 | `network_join` | `code`, `name` | joins a network with an invite code, from **Join a network**, under the name the person typed for it. While nobody there has let this computer in, the screen asks again with the same two: after 1, 2, 4, 8 and then every 15 minutes, for as long as it stays open |
 | `network_scope_set` | `network`, `scope` | asks to treat a network as `internal` or `external`. Radio asks the person in its own alert |
 | `network_direct_set` | `network`, `port` | asks to allow direct connections in an internal network, on a port this screen picks, or with `port` null to stop them, in the same alert |
@@ -935,6 +936,13 @@ In your code:
   quote, what somebody wrote in another network. It can't change a word of that, but it can add a note as the person.
   Nothing goes into an internal network, and no assistant is served a quote's text, before the person says yes in Radio's own
   alert, which shows it whole. If you would rather not allow that, refuse the op: the screen then says that Radio refused.
+- **Know what `network_init` lets your page do.** Radio starts a network at once, with nobody asked. Refuse any `scope` but
+  `personal`, `internal` and `external`, and any field but `name` and `scope`. A script that gets into your page could then start
+  the person's own network under a name of its choice, and with `code_create`, which a computer in no such network can't use, make a code for it, so a stranger who has
+  the code, and whose computer can reach this one, adds theirs. It could fill the 8 places for other networks, and each network it starts leaves a recovery key in a file here. The person can undo that only by leaving
+  each of them and deleting it. A shared computer that is in no network stops being one. If you would rather not allow that, refuse the op: the screen then says that Radio refused, and the person uses `radio network init` in a terminal.
+  The answer names the file, never the key. The screen keeps that path, with the network's id and name, in your page's `localStorage` until the person
+  says that the key is safe, so only your app reminds them, and a page that keeps no `localStorage` reminds them only until it closes.
 - **Know what `network_join` lets your page do.** An `rj1.` code makes this computer one of the computers of whoever made
   the code, with nobody asked, whenever it is in no personal network. From then on their computers can read what is written in that network's rooms, their
   apps may send files and messages here and have your app run work here, and rooms this computer kept from that network go to them. All that the other
@@ -987,7 +995,7 @@ In your code:
 - **Answer only the window that shows this screen**, and never one that can show a page from the web. A web
   page that reaches these ops can read the person's rooms, post as them and add its own computer.
 - **Think about asking the person again**, in your app's own dialog, before `computer_accept`,
-  `computer_trust`, `computer_remove`, `code_create`, `network_join`, `network_link_decline` and `network_link_unlink`.
+  `computer_trust`, `computer_remove`, `code_create`, `network_init`, `network_join`, `network_link_decline` and `network_link_unlink`.
 
 **4. Add what your app can do for it.** Each of these is optional:
 
@@ -1001,7 +1009,6 @@ In your code:
 | `onAskOutside` | shows **Ask an external network…** under a room of this computer, of the person's own computers or of an internal network, once the person is a member of an external network. A room shared with a less trusted network doesn't get it. It gets that room (`{id, network}`); your app asks what to say and where, has an assistant draft it, and sends the draft with [`drafted_from`](CONTRACT.md#posts-held-for-review), so that it waits for review. |
 | `outside`, a list | lists under a room the outside conversations it started, with what waits for review in each: `{from, to}` pairs of rooms (`{id, network}`). Radio doesn't know which room asked. Drop a pair whose room was declined or never opened. Keep the list on this computer and never put it in a post, or people in the other network learn where the question came from. |
 | `offSwitch`, in `words` | says where the person turns Radio off, as words that follow "use" |
-| `networkStart`, in `words` | says where the person starts their first network, as words that follow "use". Without it the screen shows `radio network init <name>`, which needs `radio` on the person's `PATH`, so give it if your app bundles Radio. This advice goes away once the network starts, so tell the person again, in the place you name, to move the recovery key into a password manager and delete its file. |
 
 ### Using Radio from the command line
 

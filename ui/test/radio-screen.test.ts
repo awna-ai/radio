@@ -40,11 +40,6 @@ describe('Radio’s screen', () => {
     await flushPromises()
     expect(detail(wrapper)).toBe('Version 0.0.0')
   })
-  it('hands the Networks tab the host’s place to start a network', async () => {
-    const wrapper = screen(fixtureTransport({ computer_list: { ok: false, error: 'not in a fleet' } }), { tab: 'networks', words: { ...words, networkStart: 'Networks in the app' } })
-    await flushPromises()
-    expect(wrapper.get('td[colspan="4"]').text()).toContain('use Networks in the app.')
-  })
   it('drops the other computers from the header once this one is removed', async () => {
     let answer: Record<string, unknown> = { ok: true, computers: [{ id: 'a', name: 'birch', state: 'accepted' }] }
     const wrapper = screen(fixtureTransport({ computer_list: () => answer, computer_block: { ok: false, error: 'not in a fleet' } }))

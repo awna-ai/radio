@@ -70,11 +70,11 @@ it('keeps the person’s computers under the personal network, with all the Comp
   expect(w.get('table').text()).toContain('birch')
 })
 
-it('shows the person’s computers when this one is in no network', async () => {
+it('says so when this computer is in no network', async () => {
   const w = await screen(radio({ computer_list: { ok: false, error: 'not in a fleet' } }, []))
   expect(entries(w)).toHaveLength(1)
   expect(plain(entries(w)[0]!.text())).toBe('Your computersNo personal network yet')
-  expect(w.text()).toContain('This computer is in no network of yours')
+  expect(w.text()).toContain('This computer is in no network yet')
   expect(w.text()).not.toContain('Linked networks')
 })
 

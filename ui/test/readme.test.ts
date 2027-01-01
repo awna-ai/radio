@@ -24,7 +24,7 @@ describe('the README’s section for an app that mounts the screen', () => {
       'about', 'code_create ttl', 'code_revoke id', 'computer_accept computer', 'computer_block computer', 'computer_list',
       'computer_remove computer', 'computer_trust computer', 'create_room room title network', 'deliberation_result room networks',
       'deliberation_state room networks', 'deliveries app after limit', 'list_rooms limit after networks', 'log_read after limit', 'network_direct_set network port', 'network_forget network',
-      'network_join code name', 'network_leave network', 'network_left_delete network', 'network_left_list limit', 'network_link_accept network computer entry', 'network_link_decline network computer entry',
+      'network_init name scope', 'network_join code name', 'network_leave network', 'network_left_delete network', 'network_left_list limit', 'network_link_accept network computer entry', 'network_link_decline network computer entry',
       'network_link_list network', 'network_link_mark network entry scope', 'network_link_request network other', 'network_link_unlink network entry', 'network_list',
       'network_name_set network name', 'network_participant_list network after limit', 'network_relay_known url known', 'network_relay_list network', 'network_scope_set network scope', 'network_work_together_set network on', 'outbox_approve id body leak_check as', 'outbox_decline id', 'outbox_list', 'post room author body networks network',
       'quote_post from from_network messages result room network author note assistants_may_read', 'read room since limit reader networks', 'status room networks',

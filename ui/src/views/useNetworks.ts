@@ -138,5 +138,5 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
   }
   onMounted(poll)
   onUnmounted(() => { stopped = true; clearTimeout(timer) })
-  return { networks, personal, others, shown, sharedComputer, error, details, select, readPeopleNow, linking }
+  return { networks, personal, others, shown, sharedComputer, error, details, select, readNow: () => { void poll() }, readPeopleNow, linking }
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { TStatus } from 'tabler-vue'
-import { IconDeviceDesktop, IconPlus, IconServer } from '@tabler/icons-vue'
+import { IconAffiliate, IconDeviceDesktop, IconPlugConnected, IconPlus, IconServer } from '@tabler/icons-vue'
 import { radioTransport, type Computer } from '../transport'
 import { useRadioWords } from '../words'
 import { formatWhen } from '../when'
@@ -10,8 +10,8 @@ import NotRunning from './NotRunning.vue'
 import PairingCode from './PairingCode.vue'
 import ScopeBadge from './ScopeBadge.vue'
 import FilesReceived from './FilesReceived.vue'
-const props = defineProps<{ apps: string[]; /** Whether this is a shared computer. Each of the others says so itself. */ shared?: boolean; onStartRadio?: () => unknown }>()
-const emit = defineEmits<{ changed: []; log: [] }>()
+const props = defineProps<{ apps: string[]; /** Whether this is a shared computer. Each of the others says so itself. */ shared?: boolean; /** Whether this computer is in no network at all. */ nowhere?: boolean; onStartRadio?: () => unknown }>()
+const emit = defineEmits<{ changed: []; log: []; openStart: []; openJoin: [] }>()
 const words = useRadioWords()
 const thisComputer = computed(() => words.thisComputer.charAt(0).toUpperCase() + words.thisComputer.slice(1))
 const { computers, alone, name, error, alert, warning, busy, confirming, now, files, filesError, act } = useComputers(radioTransport.useBackend(), () => props.apps, () => emit('changed'))
@@ -51,7 +51,16 @@ function action(computer: Computer, label: string): void {
     <!-- Above the list, since the networks stand beside it. -->
     <div v-if="pairing" class="col-12 pairing"><PairingCode :key="pairingKey" @busy="pairingBusy = $event" @close="pairing = false; pairingBusy = false" /></div>
     <div class="col-12">
-      <div class="card">
+      <div v-if="nowhere && alone" class="card"><div class="card-body"><div class="empty">
+        <div class="empty-icon"><IconAffiliate class="icon" /></div>
+        <p class="empty-title">This computer is in no network yet</p>
+        <p class="empty-subtitle text-secondary">A network lets rooms go from one computer to another. Start one here, or join one with a code from somebody who is in it.</p>
+        <div class="empty-action btn-list justify-content-center">
+          <button type="button" class="btn btn-primary" @click="emit('openStart')"><IconPlus class="icon me-1" />Start a network</button>
+          <button type="button" class="btn" @click="emit('openJoin')"><IconPlugConnected class="icon me-1" />Join a network</button>
+        </div>
+      </div></div></div>
+      <div v-else class="card">
         <div class="card-header"><h3 class="card-title">Your computers</h3><ScopeBadge v-if="!alone" scope="personal" class="ms-2" /><div class="card-actions">
           <button type="button" class="btn btn-primary btn-sm" :disabled="computers === null || alone || pairingBusy" @click="add"><IconPlus class="icon me-1" />Add a computer</button>
         </div></div>
@@ -76,11 +85,8 @@ function action(computer: Computer, label: string): void {
             <tr v-if="!computers.length"><td colspan="4" class="text-secondary">
               <template v-if="alone">
                 <div>This computer is in no network of yours, so no other computer can be added here.</div>
-                <div class="mt-1">
-                  <template v-if="words.networkStart">To start your first network, use {{ words.networkStart }}.</template>
-                  <template v-else>To start your first network, run <code>radio network init &lt;name&gt;</code> in a terminal, with a short lowercase name such as home.</template>
-                  Radio then writes a recovery key to a file named <code>recovery.key</code>: move the key into a password manager, then delete the file.
-                </div>
+                <div v-if="shared" class="mt-1">A shared computer, such as a home server, starts no network of its own. It joins other people's.</div>
+                <div v-else class="mt-1">To start one for your own computers, choose <strong>Start</strong> above the list of networks.</div>
               </template>
               <template v-else>No other computers yet. Add one with a code.</template>
             </td></tr>
@@ -88,7 +94,7 @@ function action(computer: Computer, label: string): void {
         </table></div>
         <div v-if="shared" class="card-footer text-secondary small">A shared computer, such as a home server, has nobody at it. It can also be in other people's own networks and in internal ones. It keeps each one apart and never passes anything between them.</div>
       </div>
-      <FilesReceived :files="files" :error="filesError" :now="now" />
+      <FilesReceived v-if="!nowhere || !alone || files.length > 0 || filesError !== null" :files="files" :error="filesError" :now="now" />
     </div>
   </div>
 </template>

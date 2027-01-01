@@ -28,6 +28,8 @@ function send(socket: string, op: string, request: Record<string, unknown> = {})
 }
 
 export interface LiveRadio {
+  /** The home folder it runs in. */
+  home: string
   call(op: string, request?: Record<string, unknown>): Promise<Answer>
   /** Leaves the record `radio install` leaves for an app, without its launch agent. */
   recordInstall(app: string): void
@@ -57,6 +59,7 @@ export async function startRadio(binary: string, name: string): Promise<LiveRadi
     child.on('exit', (code, signal) => { ended = `exit ${code ?? signal}`; resolve() })
   })
   const radio: LiveRadio = {
+    home,
     call: (op, request) => send(socket, op, request),
     recordInstall(app) {
       mkdirSync(join(state, 'clients'), { recursive: true, mode: 0o700 })
