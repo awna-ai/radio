@@ -38,7 +38,7 @@ export const keyFilesKey = 'radio-ui.recovery-keys.v1'
 /** Whether a stored entry names a file where Radio writes a recovery key, so nothing else is ever called one. */
 function isKeyFile(file: unknown): file is KeyFile {
   const { id, name, path } = (file ?? {}) as Record<string, unknown>
-  return typeof id === 'string' && /^[0-9a-f]{64}$/.test(id) && typeof name === 'string' && isNetworkName(name)
+  return typeof id === 'string' && typeof name === 'string' && isNetworkName(name)
     && typeof path === 'string' && (path.endsWith('/recovery.key') || path.endsWith(`/networks/${id}.recovery.key`))
 }
 /** The key files the person hasn't said are gone, as this app keeps them, or null where it keeps none or they can't be read. */

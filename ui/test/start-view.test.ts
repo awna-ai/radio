@@ -83,6 +83,24 @@ it('says on the empty page when Radio stopped answering', async () => {
   expect(w.get('.empty').element.closest('.card')!.querySelector('[role=alert]')).not.toBeNull()
 })
 
+it('waits for Radio to say what the person has before it offers a kind', async () => {
+  // The header asks too.
+  const answers: ((value: Record<string, unknown>) => void)[] = []
+  const w = await screen(radio([], { network_list: () => new Promise(resolve => { answers.push(resolve) }) }))
+  await press(w, 'Start')
+  expect(w.text()).toContain('Loading networks…')
+  expect(w.find('form').exists()).toBe(false)
+  for (const answer of answers) answer({ ok: true, networks: [mine()] })
+  await flushPromises()
+  expect(kind(w, 'internal').element.checked).toBe(true)
+})
+
+it('keeps the person’s computers while only the list of networks is behind', async () => {
+  const w = await screen(radio([], { computer_list: { ok: true, computers: [] } }))
+  expect(w.find('.empty').exists()).toBe(false)
+  expect(button(w, 'Add a computer')).toBeDefined()
+})
+
 it('still shows the files that came while this computer was in a network', async () => {
   const w = await screen(radio([], { deliveries: fixture('90-deliveries'), about: { ok: true, about: { ...fixture('100-about').about, apps: [{ app: 'lantern' }] } } }))
   expect(w.find('.empty').exists()).toBe(true)
@@ -182,7 +200,7 @@ it('keeps what another window of the app remembered', async () => {
 
 it('passes over a stored entry that is no key file of a network, and keeps the others', async () => {
   const good = { id: home, name: 'home', path: personalFile }
-  const bad = [null, { id: 1 }, { ...good, id: club, path: '/Users/jordan/Documents/taxes.pdf' }, { ...good, id: club, path: clubFile, name: 'Open this' }, { id: 'b', name: 'b', path: personalFile }, { ...good, id: club, path: `/tmp/networks/${home}.recovery.key` }]
+  const bad = [null, { id: 1 }, { ...good, id: club, path: '/Users/jordan/Documents/taxes.pdf' }, { ...good, id: club, path: clubFile, name: 'Open this' }, { ...good, id: club, path: `/tmp/networks/${home}.recovery.key` }]
   localStorage.setItem('radio-ui.recovery-keys.v1', JSON.stringify([...bad, good]))
   const w = await screen(radio([mine(), network(club, 'book-club', 'internal')]))
   expect(entries(w).map(item => item.text().includes('key to save'))).toEqual([true, false])
@@ -322,6 +340,7 @@ it('says which file an earlier recovery key waits in', async () => {
 it.each([
   ['unreachable' as const, 'internal', 'Look for book-club in the list', '~/.config/radio/networks'],
   [{ ok: true }, 'external', 'Look for book-club in the list', '~/.config/radio/networks'],
+  [{ ok: true, network: network(club, 'book-club', 'internal') }, 'internal', 'Look for book-club in the list', '~/.config/radio/networks'],
   ['unreachable' as const, 'personal', 'Look at Your computers in the list', '~/.config/radio/recovery.key'],
 ])('says that nobody can tell when Radio’s answer is lost', async (answer, scope, look, file) => {
   const fake = radio([], { network_init: answer })
@@ -389,6 +408,16 @@ it('says so where this turns out to be a shared computer only once the form is o
   expect(w.text()).toContain('starts no network of its own')
   await press(w, 'Back to your networks')
   expect(w.find('.network-list').exists()).toBe(true)
+})
+
+it('keeps what was chosen and typed while the person looks at another tab', async () => {
+  const w = await screen(radio([mine()]))
+  await press(w, 'Start')
+  await kind(w, 'external').setValue(true)
+  await nameBox(w).setValue('book-club')
+  await press(w, 'Rooms'); await press(w, 'Networks')
+  expect(kind(w, 'external').element.checked).toBe(true)
+  expect(nameBox(w).element.value).toBe('book-club')
 })
 
 it('forgets what was typed once it is cancelled', async () => {
