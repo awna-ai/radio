@@ -1204,32 +1204,77 @@ async fn the_personal_link_refuses_a_work_together_record() {
     bounded(b.close()).await;
 }
 
+/// Nothing here has to be done before a window ends, and each step may take as long as `WAIT`, so a
+/// busy computer doesn't fail it.
 #[tokio::test]
 async fn the_personal_link_compares_linked_networks_as_often_as_its_rounds_run() {
-    use radio_link::linked_link::READS;
-
-    let a_book = Book::new();
-    let b_book = Book::new();
-    let limits = Limits {
-        topic_catch_up: std::time::Duration::from_millis(400),
-        ..Limits::default()
+    use radio_link::{
+        linked_link::{Held, READS},
+        wire::BUSY,
     };
-    let (a, _) = bind(a_book.clone(), limits).await;
-    let (b, _) = bind(b_book.clone(), Limits::default()).await;
-    a_book.set(b.id(), Standing::Accepted);
-    b_book.set(a.id(), Standing::Accepted);
-    let peer = bounded(b.dial(a.id(), &a.addrs())).await.unwrap();
-    for _ in 0..=READS {
-        let _ = bounded(peer.ask_linked(FLEET, None)).await;
-    }
-    let busy = bounded(peer.ask_linked(FLEET, None)).await;
-    assert_eq!(busy, Err(radio_link::wire::BUSY));
-    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-    let again = bounded(peer.ask_linked(FLEET, None)).await;
-    assert_ne!(again, Err(radio_link::wire::BUSY));
 
-    bounded(a.close()).await;
-    bounded(b.close()).await;
+    let hour = Duration::from_secs(3600);
+    // How often the other links' rounds run comes second. It must make no difference here. A window
+    // of the wrong length shows only while a window's asks fit in it, so the short one isn't tiny.
+    for (topic_catch_up, catch_up) in [
+        (hour, Duration::from_millis(1)),
+        (Duration::from_secs(4), hour),
+    ] {
+        let a_book = Book::new();
+        let b_book = Book::new();
+        let patient = Limits {
+            frame: WAIT,
+            dial: WAIT,
+            handshake: WAIT,
+            ..Limits::default()
+        };
+        let limits = Limits {
+            topic_catch_up,
+            catch_up,
+            ..patient
+        };
+        let (a, _) = bind(a_book.clone(), limits).await;
+        let (b, _) = bind(b_book.clone(), patient).await;
+        a_book.set(b.id(), Standing::Accepted);
+        b_book.set(a.id(), Standing::Accepted);
+        let peer = bounded(b.dial(a.id(), &a.addrs())).await.unwrap();
+        let ask = || bounded(peer.ask_linked(FLEET, None));
+        let window = topic_catch_up / 2;
+
+        // The first window opens between these two moments.
+        let before = Instant::now();
+        assert_eq!(ask().await, Ok(Held::Same));
+        let after = Instant::now();
+        if topic_catch_up == hour {
+            for _ in 1..READS {
+                assert_eq!(ask().await, Ok(Held::Same));
+            }
+            assert_eq!(ask().await, Err(BUSY));
+        } else {
+            // One answer more than a window allows, so the last one is from a later window.
+            let mut answered = 1;
+            while answered <= READS {
+                let asked = Instant::now();
+                match ask().await {
+                    Err(BUSY) => {
+                        assert!(asked < after + window, "refused after the window ended");
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    answer => {
+                        assert_eq!(answer, Ok(Held::Same));
+                        answered += 1;
+                    }
+                }
+            }
+            assert!(
+                before.elapsed() >= window,
+                "answered before the window ended"
+            );
+        }
+
+        bounded(a.close()).await;
+        bounded(b.close()).await;
+    }
 }
 
 #[tokio::test]

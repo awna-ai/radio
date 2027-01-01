@@ -84,6 +84,15 @@ impl Admission for Book {
     fn fleet(&self) -> Option<String> {
         self.fleet.clone()
     }
+
+    /// Always an answer, so a test can tell an ask that was counted from one that got lost.
+    fn linked(
+        &self,
+        _entry: &str,
+        _place: Option<radio_link::link_ask::Place>,
+    ) -> Option<radio_link::linked_link::Held> {
+        Some(radio_link::linked_link::Held::Same)
+    }
 }
 
 #[track_caller]
