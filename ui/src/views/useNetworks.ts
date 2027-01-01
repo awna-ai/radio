@@ -21,7 +21,7 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
   /** When to read each half of a network again, by the count of polls, and how often in a row it couldn't be. One not here is read next. */
   const next = { people: new Map<string, { at: number; failed: number }>(), links: new Map<string, { at: number; failed: number }>() }
   const reading = new Set<string>()
-  /** The networks whose links changed while they were being read, so the answer on its way is an old one. */
+  /** The networks that the person changed while they were being read, so the answer on its way is an old one. */
   const stale = new Set<string>()
   /** Each network with its scope and state. Whether a link counts goes by the scopes of both networks, so one change can change another network's links. */
   let marks = ''
@@ -68,15 +68,15 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
     reading.delete(network.id)
     if (stale.delete(network.id) && !stopped) void read(network)
   }
-  /** Reads a network's links again at once, after the person changed them. */
-  function readLinksAgain(id: string): void {
+  /** Reads half of a network again at once, after the person changed it. */
+  function readAgain(half: Half, id: string): void {
     const network = networks.value?.find(item => item.id === id)
     if (!network) return
-    next.links.delete(id)
+    next[half].delete(id)
     if (reading.has(id)) stale.add(id)
     else void read(network)
   }
-  const linking = useLinking(transport, details, readLinksAgain)
+  const linking = useLinking(transport, details, id => readAgain('links', id))
   /** One network after another, the one the person looks at first. The next poll goes on with the others while one is slow. */
   async function readDue(): Promise<void> {
     while (!stopped && !error.value) {
@@ -138,5 +138,5 @@ export function useNetworks(transport: RadioTransport, changed: () => void) {
   }
   onMounted(poll)
   onUnmounted(() => { stopped = true; clearTimeout(timer) })
-  return { networks, personal, others, shown, sharedComputer, error, details, select, readNow: () => { void poll() }, readPeopleNow, linking }
+  return { networks, personal, others, shown, sharedComputer, error, details, select, readNow: () => { void poll() }, readPeopleNow, readAgain, linking }
 }

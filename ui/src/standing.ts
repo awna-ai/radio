@@ -79,6 +79,7 @@ export function askDeleteKept(transport: RadioTransport, network: string): Promi
 
 const onlyStopped = "Radio can't ask you on this computer, so this changes only with the radio command, while Radio is stopped."
 const gone = (network: string) => `This computer isn't in ${network} any more.`
+const lets = (network: string) => `This computer doesn't let people into ${network} any more.`
 /** What a refusal means here, where it isn't what a refused post means. */
 const said = new Map<string, (network: string) => string>([
   ['that change already waits for confirmation', () => 'Radio is asking you about this already, maybe for another choice. Answer its own alert first.'],
@@ -92,13 +93,25 @@ const said = new Map<string, (network: string) => string>([
   ['not a display name', () => "Radio doesn't take this name. It can't hold hidden characters."],
   ['a relay change for this network is still running', () => "Radio is still telling this network's relay about a change. Try again in a moment."],
   [tooOld, () => "This Radio is too old to ask you about this first, so nothing was changed. Restart it with a newer version."],
+  ['too many open join codes', () => '64 codes are open here, the most there can be. Cancel one first.'],
+  ['only the founder or an admitter makes a code with more than one use', lets], ['only the founder or an admitter lets a computer into a network', lets], ['only the founder or an admitter does that', lets],
+  ['that computer is not waiting to join here', () => "They don't wait here any more."], ['no such computer', () => "They don't wait here any more."],
+  ['the computer was removed', () => 'They were removed from this network.'],
+  ['too many admissions this hour', () => 'This computer has let in as many as it may this hour. Try again later.'],
+  ['the join request is not signed', () => "Radio can't tell that this ask is theirs, so it let nobody in. Have them ask again."],
+  ['that computer shows another name', () => 'They changed their name meanwhile, so nothing was signed. Look at the new one first.'],
+  ['not a member', network => `They aren't in ${network} any more.`],
+  ['nothing to take back', () => "This computer doesn't vouch for them any more."],
   ['leave the network first', () => 'This computer is in that network again, so nothing was deleted.'],
 ])
+/** What Radio does when it is asked, with no alert. */
+const atOnce = ['network_code_create', 'network_code_revoke', 'network_computer_accept', 'network_computer_block', 'network_vouch', 'network_vouch_remove']
 /** What a person reads when Radio didn't do what they asked here. `network` is what the screen calls it. */
 export function standingWords(reason: unknown, network: string): string {
-  const { kind, message } = reason as RadioError
+  const { op, kind, message } = reason as RadioError
   // Radio may have taken a request that it didn't answer in time.
-  if (kind === 'unreachable') return "Radio didn't answer. Nothing changes unless you say so in its own alert, should that still show."
+  if (kind === 'unreachable') return atOnce.includes(op) ? "Radio didn't answer, so this may have been done or not. See which before you try again."
+    : "Radio didn't answer. Nothing changes unless you say so in its own alert, should that still show."
   if (kind === 'unreadable') return "Radio's answer couldn't be read. See whether anything changed before you try again."
   return said.get(message)?.(network) ?? refusalWords(message, network)
 }

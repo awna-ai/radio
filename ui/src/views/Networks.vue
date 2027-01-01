@@ -21,7 +21,7 @@ import WhatGoesWhere from './WhatGoesWhere.vue'
 const props = defineProps<{ apps: string[]; /** The person's other computers, or null in no network of theirs. */ computers: Computer[] | null; join: Join; start: Start; onStartRadio?: () => unknown }>()
 const emit = defineEmits<{ changed: []; log: [] }>()
 const transport = radioTransport.useBackend()
-const { networks, personal, others, shown, sharedComputer, error, details, select, readNow, readPeopleNow, linking } = useNetworks(transport, () => emit('changed'))
+const { networks, personal, others, shown, sharedComputer, error, details, select, readNow, readPeopleNow, readAgain, linking } = useNetworks(transport, () => emit('changed'))
 const all = computed(() => networks.value ?? [])
 const marks = useMarks(transport, () => all.value, id => details.value.get(id)?.people?.find(person => person.own)?.participant.name)
 // Radio's list doesn't hold the names, so a name that waits for the person is looked for with each poll of it.
@@ -57,7 +57,7 @@ const links = computed(() => personal.value ? details.value.get(personal.value.i
       </div>
       <div class="col-12 col-lg-8">
         <RecoveryKey v-if="recovery" :key="recovery.id" :file="recovery" @saved="start.saved(recovery.id)" />
-        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :marks="marks" :linking="linking" :relays="relays" :shared-computer="sharedComputer" />
+        <NetworkPage v-if="shown" :key="shown.id" :network="shown" :label="label" :networks="all" :detail="details.get(shown.id)" :marks="marks" :linking="linking" :relays="relays" :shared-computer="sharedComputer" @people="readAgain('people', shown.id)" />
         <template v-else>
           <Computers :apps="props.apps" :shared="sharedComputer" :nowhere="networks?.length === 0 && !sharedComputer" :on-start-radio="onStartRadio" @changed="emit('changed')" @log="emit('log')" @open-start="start.show()" @open-join="join.show()" />
           <NetworkLinks v-if="personal" :key="personal.id" class="mt-3" :network="personal" label="Your personal network" :networks="all" :links="links?.links" :asks="links?.asks" :linking="linking" :error="links?.linksError ?? null" :shared-computer="sharedComputer" />

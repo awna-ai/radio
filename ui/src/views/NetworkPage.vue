@@ -18,6 +18,7 @@ import TreatAs from './TreatAs.vue'
 import WorkTogether from './WorkTogether.vue'
 import WorksTogether from './WorksTogether.vue'
 const props = defineProps<{ network: Network; label: string; networks: Network[]; detail?: NetworkDetail; marks: Marks; linking: Linking; relays: Relays; /** Whether this computer is a shared one. */ sharedComputer: boolean }>()
+const emit = defineEmits<{ /** Who is in it, or who vouches for whom, changed or may have. */ people: [] }>()
 const own = computed(() => props.detail?.people?.find(person => person.own)?.participant)
 const count = computed(() => props.detail?.people ? countWords(props.detail.people.length, props.detail.more) : null)
 /** Whether this screen knows what a network of this scope does. A later Radio may add one. */
@@ -65,7 +66,7 @@ const gone = computed(() => ['left', 'removed'].includes(props.network.state) ? 
         <div class="col-12 col-md-6"><NetworkLinks class="h-100" :network="network" :label="label" :networks="networks" :links="detail?.links" :asks="detail?.asks" :linking="linking" :error="detail?.linksError ?? null" :shared-computer="sharedComputer" /></div>
       </div>
       <NetworkRelays v-if="heardOf" :label="label" :relays="relays" :shared-computer="sharedComputer" />
-      <NetworkPeople :people="detail?.people" :more="detail?.more ?? false" :error="detail?.peopleError ?? null" />
+      <NetworkPeople :network="network" :label="label" :people="detail?.people" :more="detail?.more ?? false" :error="detail?.peopleError ?? null" @changed="emit('people')" />
     </template>
     <LeaveNetwork v-if="network.scope !== 'personal' && ['member', 'left', 'removed'].includes(network.state)" :network="network" :label="label" :marks="marks" :shared-computer="sharedComputer" />
   </div>

@@ -487,8 +487,8 @@ space again. Cached messages leave after thirty days; leaving the network and fo
 | **`network_relay_known`** | Lists this computer's relay marks with no `url`; with `url`, marks it as yours or your household's, or unmarks it with `known: false`. With no `url` it answers the sorted `known_relays`; a change waits for the person (protocol minor 43). At most 64 relays can be marked. Before the outside review passes, a network code naming any unmarked relay is refused; joining with a network code is still being built (protocol minor 21). |
 | **`network_computer_list`** | This computer's view of the network: each other computer's id, name, state and inviter, whether it is trusted, and when this computer last connected to it (the current time while connected). In a network that is not the personal one, a computer that waits to be let in carries `participant` (protocol minor 63): its `fingerprint`, and the `name` it asked with, if any. Show both to the person who lets it in, and the name as unverified. |
 | **`computer_list`** | Lists the personal network's computers, including when this computer last connected to each one (the current time while connected). `shared: true` marks one that says it is a shared computer, with nobody at it (protocol minor 82). It is that computer's own word, so only show it; one that says nothing may still be one. |
-| **`network_computer_accept`** | On the personal network, lets in a computer that waits as `pending`: one introduced by a computer this one doesn't trust. On another network, its founder or an admitter lets in a computer waiting to join with a code. |
-| **`network_computer_block`** | Refuses a computer, on this computer only; accepting it again lifts the block. |
+| **`network_computer_accept`** | On the personal network, lets in a computer that waits as `pending`: one introduced by a computer this one doesn't trust. On another network, its founder or an admitter lets in a computer waiting to join with a code, one refused before included. |
+| **`network_computer_block`** | Refuses a computer, on this computer only; accepting it again lifts the block. On a network that is not the personal one it refuses a computer that waits to join with a code made here (protocol minor 85), whose next ask then ends with `the join was refused`; to put a member out, use `network_moderate`. |
 | **`network_computer_trust`** | Marks an accepted computer so that the computers it invites are let in here without asking. |
 | **`link_address_add`**, **`_list`**, **`_remove`** | This computer's link addresses (an IP address, no port), where Radio listens for its other computers. Every join code it makes carries them. |
 | **`network_join`** | Takes a code another computer made: for `rj1.`, Radio dials the address the code carries and answers with the personal network; for `rn1.`, it uses relays only and may answer `waiting: true`. With an `rn1.` code, `name` is the name the person shows in that network (protocol minor 63): whoever lets the computer in reads it. Ask again with the same one. The network an `rn1.` code joins is external until the person says it is internal, in Radio's own alert when the answer says `confirming`; on a shared computer it starts internal unless it was marked external already (protocol minor 71). |
@@ -865,7 +865,7 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | Op | Fields | What the screen does with it |
 | --- | --- | --- |
 | `about` | none | shows whether Radio runs, its version and the apps that use it |
-| `network_list` | none | names the networks this computer is in, and says how far each is trusted |
+| `network_list` | none | names the networks this computer is in, and says how far each is trusted. From protocol minor 85 `admits` says for an internal or external one whether this computer lets others in; where it's missing, Radio doesn't say, and that is never a no |
 | `list_rooms` | `limit`, `after`, `networks` | lists the rooms and the deliberations of this computer and of each network |
 | `network_participant_list` | `network`, `after`, `limit` | lists who is in a network, and finds which computer of it is this one: its name there, and which posts and new rooms are the person's own. Refuse it, and the screen shows nobody of a network, names no computer, may keep the words of a post in the box once it was sent, and doesn't open a new room of that network by itself. It answers everyone in that network: names, fingerprints, whole keys and who vouches for whom |
 | `network_link_list` | `network` | shows which other networks a network links with, and whether each link counts here. It answers the asks to link that wait too, with whole keys |
@@ -880,6 +880,14 @@ everything that Radio can. These are the ops the screen sends, and the only fiel
 | `network_direct_set` | `network`, `port` | asks to allow direct connections in an internal network, on a port this screen picks, or with `port` null to stop them, in the same alert |
 | `network_work_together_set` | `network`, `on` | asks to turn this computer's part of *Work together* on or off, in the same alert |
 | `network_name_set` | `network`, `name` | asks to change this computer's name in a network, which everyone there sees, in the same alert |
+| `network_code_create` | `network`, `ttl`, `uses` | makes an invite code for a network, from **Invite code**, where this computer lets others in. Radio's answer holds the code, once. Whoever has it can ask to join, and learns this computer's key there and the network's relays |
+| `network_code_list` | `network` | lists the codes of that network made here that still work, without the codes themselves |
+| `network_code_revoke` | `network`, `id` | cancels one of them |
+| `network_computer_list` | `network` | lists who asked to join with a code made here, by their key and the name they gave. It answers every computer of that network too. The screen reads it every ten seconds while the network's page is open, where Radio says `admits` |
+| `network_computer_accept` | `network`, `computer` | lets one of those in, once the person has said so twice |
+| `network_computer_block` | `network`, `computer` | refuses one of those, on this computer only |
+| `network_vouch` | `network`, `computer`, `name` | says for everyone in the network that the name shown is that person's, once the person has said so twice |
+| `network_vouch_remove` | `network`, `computer` | takes that back |
 | `network_leave` | `network` | asks to leave a network, in the same alert. Its rooms stay here, read only |
 | `network_forget` | `network` | asks to delete a network this computer left, with its rooms, its keys and its recovery key's file, in the same alert |
 | `network_left_list` | `limit` | lists what this computer keeps of networks that are gone from `network_list` |
@@ -997,12 +1005,19 @@ In your code:
   ask about any address, again after each Cancel. Up to 16 questions wait at once, each shown for up to two minutes. Once 16 wait, Radio
   refuses the person's own posts, approvals and marks that need one. If you would rather not allow that, refuse a request with a `url`: the
   screen then says that Radio refused.
+- **Know what the ops that let people into a network let your page do.** Radio asks the person about none of them. Where this computer founded a network, or its founder chose it to let others in,
+  a script that gets into your page could make a code with `network_code_create`, send it to a stranger and let that stranger's computer in with `network_computer_accept`. They are then a member for everyone in that network, *Work together* stops there until everyone turns it on again,
+  and only the founder or a moderator can put them out again. With `network_vouch` it could sign that a false name is somebody's, which everyone there sees as **vouched for**, and with `network_computer_block` keep somebody out who was invited. So ask the person again in your
+  app's own dialog before `network_computer_accept` and `network_vouch`, in words from your own code that name the network and the key, or refuse them: the screen then says that Radio refused.
+  Treat the `code` in `network_code_create`'s answer like a password: never log it or store it. Forward `network_computer_block` only for a network that isn't the scope `personal` in `network_list`, and only from protocol minor 85, the first that takes it there;
+  `computer_block` is the op for the person's own computers. Refuse the other seven for the personal network too: the screen never sends them for it, and there `network_code_create` makes a code that adds a computer to the person's own.
 - **Refuse a request that brings its own `op` or `v`**, so the op you checked is the op you send. In Rust,
   `radio_client::call_json` does this for you.
 - **Answer only the window that shows this screen**, and never one that can show a page from the web. A web
   page that reaches these ops can read the person's rooms, post as them and add its own computer.
 - **Think about asking the person again**, in your app's own dialog, before `computer_accept`,
-  `computer_trust`, `computer_remove`, `code_create`, `network_init`, `network_join`, `network_link_decline` and `network_link_unlink`.
+  `computer_trust`, `computer_remove`, `code_create`, `network_init`, `network_join`, `network_code_create`, `network_computer_accept`, `network_vouch`,
+  `network_link_decline` and `network_link_unlink`.
 
 **4. Add what your app can do for it.** Each of these is optional:
 

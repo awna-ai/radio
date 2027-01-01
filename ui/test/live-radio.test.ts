@@ -8,8 +8,9 @@ import { askApprove, askDecline } from '../src/held'
 import { takeStep } from '../src/linking'
 import { askRelayMark } from '../src/relays'
 import { postAsPerson } from '../src/rooms'
+import { letIn, refuseToLetIn, takeBackVouch, vouchFor } from '../src/asking'
 import { startNetwork } from '../src/starting'
-import { askDeleteKept, askMark, type Mark } from '../src/standing'
+import { askDeleteKept, askMark, standingWords, type Mark } from '../src/standing'
 import { daemon, startRadio, type LiveRadio } from './live-radio'
 import { refusal, screenOps } from './screen-ops'
 
@@ -386,6 +387,37 @@ describe.skipIf(!daemon)('the screen on a live Radio', { timeout: 60_000 }, () =
     await until(() => expect(wrapper.get('form [role=alert]').text()).toContain("This isn't a whole invite code"))
     const { networks } = await app('network_list', {})
     expect(networks.map((network: { id: string }) => network.id)).not.toContain(hex('b'))
+  })
+
+  it('makes, lists and cancels an invite code for a network, and says what Radio says of somebody who doesn’t wait', async () => {
+    const { network } = await app('network_init', { name: 'hedgerow', scope: 'internal' })
+    await open('Networks')
+    await until(() => expect(named('.network-list .list-group-item', 'hedgerow').text()).toContain('1 computer'))
+    await named('.network-list .list-group-item', 'hedgerow').trigger('click')
+    await until(() => expect(sent.has('network_computer_list')).toBe(true))
+    await named('button', 'Invite code').trigger('click')
+    await wrapper.get('.invite-form input').setValue('3')
+    await wrapper.get('.invite-form').trigger('submit')
+    await until(() => expect(wrapper.get('.invite-code').text()).toMatch(new RegExp(`^rn1\\.${network.id}\\.`)))
+    // It was made without a relay, which the code itself says.
+    expect(wrapper.get('.network-page [role=alert]').text()).toContain('no relay yet')
+    const { codes } = await app('network_code_list', { network: network.id })
+    expect(codes).toMatchObject([{ uses: 3 }])
+    await named('button', 'Done').trigger('click')
+    await named('button', 'Invite code').trigger('click')
+    await until(() => expect(wrapper.get('.network-page').text()).toContain('3 people can still ask with it. Runs out in 30 minutes.'))
+    await named('button', 'Cancel this code').trigger('click')
+    await until(() => expect(wrapper.get('.network-page').text()).not.toContain('can still ask with it'))
+    expect((await app('network_code_list', { network: network.id })).codes).toEqual([])
+    // Nobody waits here, which takes a second computer, so Radio says no to all four.
+    const stranger = (await app('id', {})).id as string
+    for (const act of [letIn, refuseToLetIn]) {
+      await expect(act(transport, network.id, stranger).catch((reason) => { throw standingWords(reason, 'hedgerow') })).rejects.toBe("They don't wait here any more.")
+    }
+    for (const act of [vouchFor, takeBackVouch]) {
+      await expect(act(transport, network.id, stranger, 'Lee Park').catch((reason) => { throw standingWords(reason, 'hedgerow') })).rejects.toBe("They aren't in hedgerow any more.")
+    }
+    expect(wrapper.find('.network-page [role=alert]').exists()).toBe(false)
   })
 
   it('shows Radio’s status and its own log', async () => {

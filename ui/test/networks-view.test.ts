@@ -234,7 +234,7 @@ it('shows fifty people at a time, and says when there are more than it reads', a
   expect(asked(fake, 'network_participant_list')).toHaveLength(20)
   expect(entry(w, 'makers').text()).toContain('10,000 or more computers')
   await pick(w, 'makers')
-  const rows = () => card(w, 'People').findAll('bdi').length
+  const rows = () => card(w, 'People').findAll('.list-group bdi').length
   expect(rows()).toBe(50)
   await card(w, 'People').get('button').trigger('click')
   expect(rows()).toBe(100)

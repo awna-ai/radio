@@ -2,7 +2,7 @@ import { readParticipant, type Participant } from './quotes'
 import { callRadio, RadioError, unreadableMessage, type RadioTransport } from './transport'
 
 /** A network this computer is in, or was. */
-export interface Network { id: string; name: string; scope: string; state: string; worksTogether: boolean; direct: boolean; /** The port of its direct connections, while they are allowed. */ port?: number; full: boolean }
+export interface Network { id: string; name: string; scope: string; state: string; worksTogether: boolean; direct: boolean; /** The port of its direct connections, while they are allowed. */ port?: number; full: boolean; /** Whether this computer lets others in. Missing where Radio doesn't say, which is no no. */ admits?: boolean }
 /** The rooms of one network, or this computer's own. */
 export interface RoomGroup<T> { id: string; label: string; scope: string; network: Network | null; rooms: T[] }
 
@@ -20,7 +20,7 @@ export async function readNetworkList(transport: RadioTransport): Promise<{ netw
     if (entry === null || typeof entry !== 'object' || [entry.id, entry.name, entry.scope, entry.state].some(value => typeof value !== 'string')
       || typeof entry.work_together !== 'boolean') throw unreadable()
     return { id: entry.id, name: entry.name, scope: entry.scope, state: entry.state, worksTogether: entry.work_together,
-      direct: entry.direct_port !== undefined && entry.direct_port !== null, ...(typeof entry.direct_port === 'number' ? { port: entry.direct_port } : {}), full: entry.rooms_full === true }
+      direct: entry.direct_port !== undefined && entry.direct_port !== null, ...(typeof entry.direct_port === 'number' ? { port: entry.direct_port } : {}), full: entry.rooms_full === true, ...(typeof entry.admits === 'boolean' ? { admits: entry.admits } : {}) }
   }) }
 }
 export async function readNetworks(transport: RadioTransport): Promise<Network[]> { return (await readNetworkList(transport)).networks }
@@ -85,20 +85,22 @@ export async function readOwn(transport: RadioTransport, network: string): Promi
 }
 
 /** One computer of an internal or external network, by its key there. Its name is its own word. */
-export interface Person { key: string; own: boolean; participant: Participant }
+export interface Person { key: string; own: boolean; participant: Participant; /** This computer vouches for the name. */ vouchedHere?: true }
 /** The computers of an internal or external network, this one first, and whether there are more than the screen reads. */
 export async function readPeople(transport: RadioTransport, network: string): Promise<{ people: Person[]; more: boolean }> {
-  const people = new Map<string, Person>()
+  const people = new Map<string, Person & { vouchedBy?: string }>()
   let more = false
   for await (const page of participantPages(transport, network)) {
     more = page.more
     for (const entry of page.list) {
       const participant = readParticipant(entry?.participant)
       if (participant === null || typeof entry.computer !== 'string') throw new RadioError('network_participant_list', 'unreadable', unreadableMessage)
-      people.set(entry.computer, { key: entry.computer, own: entry.own === true, participant })
+      people.set(entry.computer, { key: entry.computer, own: entry.own === true, participant, vouchedBy: entry.participant.vouched_by })
     }
   }
-  return { people: [...people.values()].sort((a, b) => Number(b.own) - Number(a.own)), more }
+  const own = [...people.values()].find(person => person.own)?.key
+  const read = [...people.values()].map(({ vouchedBy, ...person }): Person => ({ ...person, ...(own !== undefined && vouchedBy === own ? { vouchedHere: true as const } : {}) }))
+  return { people: read.sort((a, b) => Number(b.own) - Number(a.own)), more }
 }
 
 /** A network that one of the person's networks links with. All but `counts` and `whyNot` is what the other one's founder signed. */
