@@ -937,12 +937,19 @@ In your code:
   Nothing goes into an internal network, and no assistant is served a quote's text, before the person says yes in Radio's own
   alert, which shows it whole. If you would rather not allow that, refuse the op: the screen then says that Radio refused.
 - **Know what `network_init` lets your page do.** Radio starts a network at once, with nobody asked. Refuse any `scope` but
-  `personal`, `internal` and `external`, and any field but `name` and `scope`. A script that gets into your page could then start
-  the person's own network under a name of its choice, and with `code_create`, which a computer in no such network can't use, make a code for it, so a stranger who has
-  the code, and whose computer can reach this one, adds theirs. It could fill the 8 places for other networks, and each network it starts leaves a recovery key in a file here. The person can undo that only by leaving
-  each of them and deleting it. A shared computer that is in no network stops being one. If you would rather not allow that, refuse the op: the screen then says that Radio refused, and the person uses `radio network init` in a terminal.
-  The answer names the file, never the key. The screen keeps that path, with the network's id and name, in your page's `localStorage` until the person
-  says that the key is safe, so only your app reminds them, and a page that keeps no `localStorage` reminds them only until it closes.
+  `personal`, `internal` and `external`, and any field but `name` and `scope`.
+  - **A `personal` start and a `code_create` together do what an `rj1.` join does** (below). On a computer that is in no personal network, a script that gets
+    into your page can start one under a name of its choice and make a code for it. A stranger who has the code, and whose computer can reach
+    this one, then has a computer in that network: it can read what is written in the network's rooms, its apps may send files and messages here and have your
+    app run work here, and all that the other ops put unasked into the person's own network goes to it too. So before you forward either, ask the person in
+    your app's own dialog, in words from your own code, never from the page. Or refuse the `personal` start: the screen then says that Radio refused, and the person uses `radio network init` in a terminal.
+  - A script could fill the 8 places for other networks, and each start leaves a recovery key in a file here. The person undoes that by leaving each of
+    those networks and deleting it, with a yes in Radio's alert each time. Leaving the personal network deletes no recovery key: its file stays until the person deletes it,
+    and while it is there Radio refuses the next `personal` start.
+  - A shared computer that is in no network stops being one, even where Radio then refuses the start.
+  - The answer names the file, never the key. The screen keeps that path, with the network's id and name, in your page's `localStorage` until the person
+    says that the key is safe, so only your app reminds them, and a page that keeps no `localStorage` reminds them only until it closes. A page that closes before the answer
+    comes never learns the path.
 - **Know what `network_join` lets your page do.** An `rj1.` code makes this computer one of the computers of whoever made
   the code, with nobody asked, whenever it is in no personal network. From then on their computers can read what is written in that network's rooms, their
   apps may send files and messages here and have your app run work here, and rooms this computer kept from that network go to them. All that the other

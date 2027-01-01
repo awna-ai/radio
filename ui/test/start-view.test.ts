@@ -71,6 +71,18 @@ it('offers to start or join a network on the empty page of a computer in none', 
   expect(w.get('form .card-title').text()).toBe('Start a network')
 })
 
+it('says on the empty page when Radio stopped answering', async () => {
+  let gone = false
+  const fake = radio([], { computer_list: () => gone ? 'unreachable' : refusal('not in a fleet') })
+  const w = await screen(fake)
+  expect(w.find('.empty').exists()).toBe(true)
+  expect(w.find('[role=alert]').exists()).toBe(false)
+  gone = true
+  await vi.advanceTimersByTimeAsync(10_000); await flushPromises()
+  expect(w.find('.empty').exists()).toBe(true)
+  expect(w.get('.empty').element.closest('.card')!.querySelector('[role=alert]')).not.toBeNull()
+})
+
 it('still shows the files that came while this computer was in a network', async () => {
   const w = await screen(radio([], { deliveries: fixture('90-deliveries'), about: { ok: true, about: { ...fixture('100-about').about, apps: [{ app: 'lantern' }] } } }))
   expect(w.find('.empty').exists()).toBe(true)
@@ -101,7 +113,7 @@ it('starts the person’s own network first, and says where its recovery key is 
   const card = keyCard(w)
   expect(card.get('.card-title').text()).toBe('home is started')
   expect(card.get<HTMLInputElement>('input[readonly]').element.value).toBe(personalFile)
-  for (const said of ['Radio wrote the network\'s recovery key to a file, once', 'Save the key in your password manager', 'Delete the file, and empty the Trash', "Radio can't check this"]) expect(plain(card.text())).toContain(said)
+  for (const said of ['Radio wrote the network\'s recovery key to a file, once', 'Save the key in your password manager', 'Delete the file, and empty the Trash', "Radio can't check this", "Radio can't do that yet"]) expect(plain(card.text())).toContain(said)
   // The header counts the computers.
   expect(fake.calls.filter(call => call.op === 'about').length).toBeGreaterThan(before)
   const done = card.findAll('button').find(item => item.text() === 'Done')!
@@ -150,8 +162,7 @@ it('remembers the key after the app was closed, on each network’s page', async
   expect(keyCard(again).get('.card-title').text()).toBe('book-club is started')
 })
 
-it('keeps the key’s place while the app stores nothing, and through what it can’t read', async () => {
-  localStorage.setItem('radio-ui.recovery-keys.v1', '[{"id":1}]')
+it('keeps the key’s place while the app stores nothing', async () => {
   vi.stubGlobal('localStorage', { getItem: () => { throw new Error('no storage') }, setItem: () => { throw new Error('no storage') } })
   const w = await screen(radio())
   await start(w, 'home')
@@ -167,6 +178,68 @@ it('keeps what another window of the app remembered', async () => {
   await start(w, 'book-club')
   mounted.splice(0).forEach(item => item.unmount())
   expect(entries(await screen(fake)).map(item => item.text().includes('key to save'))).toEqual([true, true])
+})
+
+it('passes over a stored entry that is no key file of a network, and keeps the others', async () => {
+  const good = { id: home, name: 'home', path: personalFile }
+  const bad = [null, { id: 1 }, { ...good, id: club, path: '/Users/jordan/Documents/taxes.pdf' }, { ...good, id: club, path: clubFile, name: 'Open this' }, { id: 'b', name: 'b', path: personalFile }, { ...good, id: club, path: `/tmp/networks/${home}.recovery.key` }]
+  localStorage.setItem('radio-ui.recovery-keys.v1', JSON.stringify([...bad, good]))
+  const w = await screen(radio([mine(), network(club, 'book-club', 'internal')]))
+  expect(entries(w).map(item => item.text().includes('key to save'))).toEqual([true, false])
+  expect(keyCard(w).get('.card-title').text()).toBe('home is started')
+  mounted.splice(0).forEach(item => item.unmount())
+  localStorage.setItem('radio-ui.recovery-keys.v1', '{')
+  expect(keyCard(await screen(radio([mine()]))).exists()).toBe(false)
+})
+
+it('follows what another window of the app starts, and what is said to be safe there', async () => {
+  const w = await screen(radio([mine()]))
+  const other = (files: unknown[] | null, key: string | null = 'radio-ui.recovery-keys.v1') => {
+    if (files) localStorage.setItem('radio-ui.recovery-keys.v1', JSON.stringify(files)); else localStorage.clear()
+    window.dispatchEvent(Object.assign(new Event('storage'), { key }))
+    return flushPromises()
+  }
+  await other([{ id: home, name: 'home', path: personalFile }], 'another-key')
+  expect(keyCard(w).exists()).toBe(false)
+  await other([{ id: home, name: 'home', path: personalFile }])
+  expect(keyCard(w).exists()).toBe(true)
+  // Cleared by the app: nobody said that the key is safe.
+  await other(null, null)
+  expect(keyCard(w).exists()).toBe(true)
+  await other([])
+  expect(keyCard(w).exists()).toBe(false)
+})
+
+it('keeps the key’s place when Radio answers after the screen is gone', async () => {
+  let answer!: (value: Record<string, unknown>) => void
+  const fake = radio([], { network_init: () => new Promise(resolve => { answer = resolve }) })
+  await start(await screen(fake), 'home')
+  mounted.splice(0).forEach(item => item.unmount())
+  answer({ ok: true, network: mine(), recovery_file: personalFile }); fake.lists.rows = [mine()]
+  await flushPromises()
+  expect(keyCard(await screen(fake)).exists()).toBe(true)
+})
+
+it('gives way to Join, and still has the key when Radio answers meanwhile', async () => {
+  let answer!: (value: Record<string, unknown>) => void
+  const fake = radio([], { network_init: () => new Promise(resolve => { answer = resolve }) })
+  const w = await screen(fake)
+  await start(w, 'home')
+  await press(w, 'Join a network')
+  expect(w.find('form input[type=radio]').exists()).toBe(false)
+  answer({ ok: true, network: mine(), recovery_file: personalFile }); fake.lists.rows = [mine()]
+  await flushPromises()
+  await press(w, 'Cancel')
+  expect(keyCard(w).exists()).toBe(true)
+})
+
+it('closes the form for Join when nothing was asked', async () => {
+  const w = await screen(radio([mine()]))
+  await press(w, 'Start')
+  await press(w, 'Join a network')
+  await press(w, 'Cancel')
+  expect(w.find('form').exists()).toBe(false)
+  expect(w.find('.network-list').exists()).toBe(true)
 })
 
 it.each(['', 'Home', '9lives', '-a', 'book club', 'a'.repeat(33), 'café'])('sends no name Radio would refuse: “%s”', async name => {
@@ -193,6 +266,8 @@ it('asks once, however often the person presses', async () => {
   expect(starts(fake)).toHaveLength(1)
   expect(button(w, 'Starting…')!.attributes('disabled')).toBeDefined()
   expect(button(w, 'Cancel')!.attributes('disabled')).toBeDefined()
+  expect(w.get('form fieldset').attributes('disabled')).toBeDefined()
+  expect(nameBox(w).attributes('readonly')).toBeDefined()
   // The person looks at another tab, and Radio answers meanwhile.
   await press(w, 'Rooms')
   answer({ ok: true, network: mine(), recovery_file: personalFile }); fake.lists.rows = [mine()]
@@ -208,6 +283,12 @@ it('shows the key at once, even where the networks can’t be read again', async
   const w = await screen(fake)
   await start(w, 'home')
   expect(keyCard(w).get<HTMLInputElement>('input[readonly]').element.value).toBe(personalFile)
+  await keyCard(w).get('input[type=checkbox]').setValue(true)
+  await press(w, 'Done')
+  expect(keyCard(w).exists()).toBe(false)
+  expect(w.find('.network-list').exists()).toBe(true)
+  mounted.splice(0).forEach(item => item.unmount())
+  expect(keyCard(await screen(radio([mine()]))).exists()).toBe(false)
 })
 
 const eight = () => [mine(), ...Array.from({ length: 8 }, (_, at) => network(id(String(at)), `net-${at}`, 'internal', at ? {} : { state: 'left' }))]
@@ -251,6 +332,21 @@ it.each([
   expect(said).toContain(`${look} before you try again.`)
   expect(said).toContain(file)
   expect(keyCard(w).exists()).toBe(false)
+})
+
+it('keeps saying where the key of a lost start would be, while the person types on', async () => {
+  const fake = radio([mine()], { network_init: 'unreachable' })
+  const w = await screen(fake)
+  await start(w, 'book-club')
+  // It did start, and it was the eighth.
+  fake.lists.rows = eight()
+  await nameBox(w).setValue('garden')
+  await kind(w, 'external').setValue(true)
+  await vi.advanceTimersByTimeAsync(5000); await flushPromises()
+  const said = w.findAll('[role=alert]').map(item => plain(item.text())).join()
+  expect(said).toContain('Look for book-club in the list')
+  expect(said).toContain('~/.config/radio/networks')
+  expect(said).toContain('This computer is in 8 networks')
 })
 
 it('never starts another kind when the person’s own network turns out to have started', async () => {

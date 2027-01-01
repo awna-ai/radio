@@ -51,7 +51,9 @@ function action(computer: Computer, label: string): void {
     <!-- Above the list, since the networks stand beside it. -->
     <div v-if="pairing" class="col-12 pairing"><PairingCode :key="pairingKey" @busy="pairingBusy = $event" @close="pairing = false; pairingBusy = false" /></div>
     <div class="col-12">
-      <div v-if="nowhere && alone" class="card"><div class="card-body"><div class="empty">
+      <div v-if="nowhere && alone" class="card">
+        <div v-if="alert" class="alert alert-danger m-3" role="alert">{{ alert }}</div>
+        <div class="card-body"><div class="empty">
         <div class="empty-icon"><IconAffiliate class="icon" /></div>
         <p class="empty-title">This computer is in no network yet</p>
         <p class="empty-subtitle text-secondary">A network lets rooms go from one computer to another. Start one here, or join one with a code from somebody who is in it.</p>

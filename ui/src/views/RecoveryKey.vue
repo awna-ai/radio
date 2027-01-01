@@ -20,7 +20,7 @@ async function copy(): Promise<void> {
     <div class="card-status-start bg-yellow"></div>
     <div class="card-header"><div><h3 class="card-title">{{ file.name }} is started</h3><div class="text-secondary small">One thing left: save its recovery key.</div></div></div>
     <div class="card-body">
-      <p>Radio wrote the network's recovery key to a file, once. If this computer is lost, that key is what will let another computer take over the network. Anybody who has it could do the same, so don't leave the file here.</p>
+      <p>Radio wrote the network's recovery key to a file, once. If this computer is lost, that key is what will let another computer take over the network. Radio can't do that yet. Anybody who has the key could do the same, so don't leave the file here.</p>
       <div class="d-flex gap-3 mb-3"><span class="avatar avatar-sm bg-blue-lt flex-shrink-0">1</span><div class="flex-fill">
         <div class="fw-bold mb-1">Open this file</div>
         <div class="input-group">

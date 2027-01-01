@@ -68,6 +68,14 @@ function saved(id: string): void { props.start.saved(id); props.start.close() }
             <button type="button" class="btn" :disabled="start.asking" @click="start.close()">Cancel</button>
           </div></div>
         </form>
+        <div v-if="start.lost" class="alert alert-warning text-body mt-3" role="alert"><div class="d-flex gap-2">
+          <IconQuestionMark class="icon alert-icon flex-shrink-0" />
+          <div>
+            <h4 class="alert-heading text-body">Radio's answer didn't arrive</h4>
+            <!-- Only the lost answer said where the key is, so this has to. -->
+            <div class="alert-description text-body">The network may have started. <template v-if="start.lost.scope === 'personal'">Look at <strong>Your computers</strong></template><template v-else>Look for <strong>{{ start.lost.name }}</strong></template> in the list before you try again. If it did start, its recovery key is in <template v-if="start.lost.scope === 'personal'"><code>~/.config/radio/recovery.key</code></template><template v-else>a file in <code>~/.config/radio/networks</code></template>: save the key in your password manager and delete the file.</div>
+          </div>
+        </div></div>
         <div v-if="full" class="alert alert-danger text-body mt-3" role="alert"><div class="d-flex gap-2">
           <IconAlertTriangle class="icon alert-icon flex-shrink-0" />
           <div>
@@ -80,14 +88,6 @@ function saved(id: string): void { props.start.saved(id); props.start.close() }
           <div>
             <h4 class="alert-heading text-body">An earlier recovery key is still here</h4>
             <div class="alert-description text-body">Save the key in <code>~/.config/radio/recovery.key</code> in your password manager and delete the file. Then start the network again.</div>
-          </div>
-        </div></div>
-        <div v-else-if="start.failure?.why === 'lost'" class="alert alert-warning text-body mt-3" role="alert"><div class="d-flex gap-2">
-          <IconQuestionMark class="icon alert-icon flex-shrink-0" />
-          <div>
-            <h4 class="alert-heading text-body">Radio's answer didn't arrive</h4>
-            <!-- Only the lost answer said where the key is, so this has to. -->
-            <div class="alert-description text-body">The network may have started. <template v-if="own">Look at <strong>Your computers</strong></template><template v-else>Look for <strong>{{ name }}</strong></template> in the list before you try again. If it did start, its recovery key is in <template v-if="own"><code>~/.config/radio/recovery.key</code></template><template v-else>a file in <code>~/.config/radio/networks</code></template>: save the key in your password manager and delete the file.</div>
           </div>
         </div></div>
         <div v-else-if="start.failure" class="alert alert-danger text-body text-break mt-3" role="alert">{{ start.failure.why === 'refused' ? start.failure.says : "A shared computer, such as a home server, starts no network of its own. It joins other people's." }}</div>
