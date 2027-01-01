@@ -580,3 +580,119 @@ fn a_join_under_no_display_name_or_into_the_personal_network_asks_nobody() {
     assert_eq!(network_tables(&fixture.0.join("fleet.db")), before);
     assert!(!fixture.0.join("link/joining").exists());
 }
+
+fn block(server: &mut Server, network: &str, computer: &str) -> Result<Response, String> {
+    server.dispatch(serde_json::json!({
+        "v":1,"op":"network_computer_block","network":network,"computer":computer
+    }))
+}
+
+#[test]
+fn a_computer_that_waits_is_refused_here_and_can_still_be_let_in() {
+    let (_fixture, mut server, network, _own, cedar) = invite_fixture();
+    let lee = waits_as(&mut server, &network, "Lee Park");
+    let twin = waits_as(&mut server, &network, "lee park");
+    let id = lee.public().to_string();
+    let answer = block(&mut server, &network, &id).unwrap();
+    assert_eq!(answer.network.unwrap().id, network);
+    let refused = answer.computer.unwrap();
+    assert_eq!(
+        (refused.id.as_str(), refused.state.as_str()),
+        (id.as_str(), "blocked")
+    );
+    let listed = computer_of(&mut server, &network, &lee);
+    assert_eq!(listed.state, "blocked");
+    let shown = listed.participant.expect("whom this computer refused");
+    assert_eq!(shown.name.as_deref(), Some("Lee Park"));
+    let waiting = computer_of(&mut server, &network, &twin);
+    assert!(!waiting.participant.unwrap().duplicate_name);
+    // Nobody is told, and it is no member.
+    assert!(
+        list(&mut server, &network)
+            .iter()
+            .all(|one| one.computer != id)
+    );
+
+    let_in(&mut server, &network, &lee);
+    assert_eq!(computer_of(&mut server, &network, &lee).state, "accepted");
+    let not_waiting = Err("that computer is not waiting to join here".into());
+    for member in [&lee, &cedar] {
+        let answer = block(&mut server, &network, &member.public().to_string());
+        assert_eq!(answer, not_waiting);
+        assert_eq!(computer_of(&mut server, &network, member).state, "accepted");
+    }
+}
+
+#[test]
+fn nobody_is_refused_in_a_network_that_was_left() {
+    let (_fixture, mut server, network, _own, _cedar) = invite_fixture();
+    let lee = waits_as(&mut server, &network, "Lee Park");
+    server
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .unwrap();
+    let answer = block(&mut server, &network, &lee.public().to_string());
+    assert_eq!(answer, Err("that network was left".into()));
+}
+
+fn admits(server: &mut Server, network: &str) -> Option<bool> {
+    let listed = server
+        .dispatch(serde_json::json!({"v":1,"op":"network_list"}))
+        .unwrap();
+    let mut networks = listed.networks.unwrap().into_iter();
+    networks.find(|one| one.id == network).unwrap().admits
+}
+
+#[test]
+fn the_list_says_whether_this_computer_lets_others_in() {
+    let (_fixture, mut server, network, _own, _cedar) = invite_fixture();
+    let personal = server
+        .dispatch(serde_json::json!({"v":1,"op":"fleet_init","name":"home"}))
+        .unwrap()
+        .fleet
+        .unwrap()
+        .id;
+    assert_eq!(admits(&mut server, &network), Some(true), "its founder");
+    assert_eq!(admits(&mut server, &personal), None);
+    server
+        .stepped(serde_json::json!({"v":1,"op":"network_leave","network":network}))
+        .unwrap();
+    assert_eq!(admits(&mut server, &network), None, "it left");
+}
+
+#[test]
+fn a_member_lets_others_in_once_the_founder_names_it() {
+    let mut fixture = RecordPushFixture::with_relay_count(1);
+    let network = fixture.network.clone();
+    let member = fixture.member_key.public().to_string();
+    assert_eq!(admits(&mut fixture.member, &network), Some(false));
+    assert_eq!(admits(&mut fixture.founder, &network), Some(true));
+    fixture
+        .founder
+        .dispatch(serde_json::json!({
+            "v":1,"op":"network_admitter_add","network":network,"computer":member
+        }))
+        .unwrap();
+    fixture.wait_for(|| {
+        let store = fixture.member.network_store(&network).unwrap();
+        store.admits() == Ok(true)
+    });
+    assert_eq!(admits(&mut fixture.member, &network), Some(true));
+}
+
+#[test]
+fn a_computer_is_refused_over_the_running_link_too() {
+    let mut fixture = RecordPushFixture::with_relay_count(1);
+    let network = fixture.network.clone();
+    let lee = network_waiter(&mut fixture.founder, &network, "cedar");
+    let id = lee.public().to_string();
+    let answer = block(&mut fixture.founder, &network, &id).unwrap();
+    assert_eq!(answer.computer.unwrap().state, "blocked");
+    let listed = computer_of(&mut fixture.founder, &network, &lee);
+    assert_eq!(listed.state, "blocked");
+    let member = fixture.member_key.public().to_string();
+    let answer = block(&mut fixture.founder, &network, &member);
+    assert_eq!(
+        answer,
+        Err("that computer is not waiting to join here".into())
+    );
+}

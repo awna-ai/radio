@@ -445,6 +445,18 @@ pub fn block(link: &Link, db: &Mutex<FleetDb>, target: &str) -> Result<Computer,
     Ok(computer)
 }
 
+pub fn refuse_join(
+    link: &Link,
+    db: &Mutex<FleetDb>,
+    target: &str,
+) -> Result<Computer, &'static str> {
+    let computer = db.lock().map_err(|_| READ)?.refuse_join(target)?;
+    let key = crate::fleet::public_key(&computer.key).ok_or(READ)?;
+    link.close_key(&key);
+    link.refresh_addresses(db);
+    Ok(computer)
+}
+
 pub async fn remove(
     link: &Link,
     key: &SecretKey,

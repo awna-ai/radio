@@ -7,7 +7,7 @@ fn public(key: &iroh::SecretKey) -> String {
 }
 
 struct Door {
-    _temp: Temp,
+    temp: Temp,
     db: FleetDb,
     founder: iroh::SecretKey,
     code: NetworkCode,
@@ -22,7 +22,7 @@ impl Door {
             .unwrap()
             .0;
         Self {
-            _temp: temp,
+            temp,
             db,
             founder,
             code,
@@ -291,4 +291,201 @@ fn an_older_store_gains_the_waiting_names() {
     let db = temp.open();
     assert!(db.waiting_participants().unwrap().is_empty());
     assert_eq!(stored_version(&temp.path()).unwrap(), SCHEMA_VERSION);
+}
+
+fn state(door: &Door, key: &iroh::SecretKey) -> State {
+    door.db.computer(&public(key)).unwrap().state
+}
+
+fn refuse(door: &mut Door, key: &iroh::SecretKey) {
+    let refused = door.db.refuse_join(&public(key)).unwrap();
+    assert_eq!((refused.key, refused.state), (public(key), State::Blocked));
+}
+
+fn asks_again(door: &mut Door, key: &iroh::SecretKey) -> Result<membership::NetworkJoinAnswer, &'static str> {
+    network_ask(&mut door.db, &door.founder, &door.code, key, "cedar")
+}
+
+#[test]
+fn a_refused_computer_is_told_no_and_stays_refused() {
+    let mut door = Door::new();
+    let (lee, other) = (door.asking(), door.asking());
+    refuse(&mut door, &lee);
+    assert_eq!(state(&door, &lee), State::Blocked);
+    assert_eq!(door.db.standing(&lee.public()), Ok(Standing::Refused));
+    assert_eq!(door.db.waiting(&lee.public()), Ok(false));
+    assert_eq!(asks_again(&mut door, &lee), Err("not let in"));
+    // Another code brings it no further, and a second refusal changes nothing.
+    door.code = door.db.create_network_code(&door.founder, None, None, None, 10.0).unwrap().0;
+    assert_eq!(asks_again(&mut door, &lee), Err("not let in"));
+    refuse(&mut door, &lee);
+    assert_eq!(state(&door, &other), State::Pending);
+    assert_eq!(door.ask(&other), Waiting);
+    // It is no member, and no record says a word of it to the others.
+    assert_eq!(door.member(&lee), None);
+    assert_eq!(door.db.knows(&public(&lee)), Ok(false));
+}
+
+/// The page tells whose an ask is by this: with a new code for one, somebody who asked before shows
+/// up no second time and leaves the code to be used, and only a new key is one more.
+#[test]
+fn a_new_code_adds_an_ask_only_for_a_key_that_never_asked_here() {
+    let mut door = Door::new();
+    let lee = door.asking();
+    door.code = door.db.create_network_code(&door.founder, None, None, None, 10.0).unwrap().0;
+    assert_eq!(asks_again(&mut door, &lee), Ok(Waiting));
+    assert_eq!(door.db.waiting_participants().unwrap().len(), 1);
+    let new = door.asking();
+    assert!(door.waiting(&new).is_some());
+    assert_eq!(door.db.waiting_participants().unwrap().len(), 2);
+    let late = iroh::SecretKey::generate();
+    assert!(asks_again(&mut door, &late).is_err());
+}
+
+#[test]
+fn only_a_computer_that_waits_is_refused() {
+    let mut door = Door::new();
+    let not_waiting = Err("that computer is not waiting to join here");
+    let (member, founder) = (door.asking(), public(&door.founder));
+    door.accept(&member);
+    assert_eq!(door.db.refuse_join(&public(&member)), not_waiting);
+    assert_eq!(state(&door, &member), State::Accepted);
+    assert!(door.db.refuse_join(&founder).is_err());
+    let stranger = public(&iroh::SecretKey::generate());
+    assert_eq!(door.db.refuse_join(&stranger), Err("no such computer"));
+    // One the network's removal took out waits no more, nor does one a moderator put out.
+    let out = door.asking();
+    door.db.remove(&door.founder, &public(&out), 12.0).unwrap();
+    let removed = door.db.refuse_join(&public(&out));
+    assert_eq!(removed, Err("the computer was removed"));
+    let moderated = door.asking();
+    let act = crate::moderation::Act::Remove {
+        subject: public(&moderated),
+    };
+    door.db.moderate(&door.founder, act).unwrap();
+    assert_eq!(door.db.refuse_join(&public(&moderated)), not_waiting);
+    // A computer that never asked, though it stands here as pending.
+    let silent = door.asking();
+    door.db.conn.execute("DELETE FROM join_requests", []).unwrap();
+    assert_eq!(door.db.refuse_join(&public(&silent)), not_waiting);
+    assert_eq!(state(&door, &silent), State::Pending);
+}
+
+/// After a recovery the record can name a founder this computer has not let in yet. Refusing that key
+/// would make this computer drop the founder's removals, which the others keep.
+#[test]
+fn the_founder_of_the_newest_record_is_not_refused() {
+    let mut door = Door::new();
+    let next = door.asking();
+    let mut record = door.db.fleet().unwrap().unwrap();
+    record.body.epoch += 1;
+    record.body.founder = public(&next);
+    let recovery = std::fs::read_to_string(door.temp.link().join("network-recovery.key")).unwrap();
+    let recovery = recovery.trim().parse::<iroh::SecretKey>().unwrap();
+    let record = fleet::sign(record.body, fleet::Signer::Recovery, &recovery);
+    door.db.store_record(&record).unwrap();
+    let refused = door.db.refuse_join(&public(&next));
+    assert_eq!(refused, Err("the founder can't be refused"));
+    assert_eq!(state(&door, &next), State::Pending);
+}
+
+#[test]
+fn a_personal_network_refuses_nobody_this_way() {
+    let temp = Temp::new();
+    let (mut db, _) = temp.found();
+    let key = public(&iroh::SecretKey::generate());
+    assert_eq!(db.refuse_join(&key), Err("not a network store"));
+}
+
+#[test]
+fn a_refused_computer_can_still_be_let_in_under_the_name_it_asked_with() {
+    let mut door = Door::new();
+    let lee = door.asking();
+    door.send(&lee, "Lee Park").unwrap();
+    refuse(&mut door, &lee);
+    door.accept(&lee);
+    assert_eq!(state(&door, &lee), State::Accepted);
+    assert_eq!(door.member(&lee).unwrap().name.as_deref(), Some("Lee Park"));
+    assert!(matches!(door.ask(&lee), Admitted { .. }));
+    // A computer blocked without having asked is still not let in.
+    let silent = door.asking();
+    refuse(&mut door, &silent);
+    let key = public(&silent);
+    door.db.conn.execute("DELETE FROM join_requests WHERE key = ?1", [&key]).unwrap();
+    let let_in = door.db.admit_accept(&door.founder, &key, 11.0);
+    assert_eq!(let_in.unwrap_err(), "that computer is not waiting to join here");
+}
+
+#[test]
+fn a_refused_computer_takes_no_place_among_those_that_may_wait() {
+    let mut door = Door::new();
+    let uses = Some(WAITING_MAX as u32 + 2);
+    door.code = door.db.create_network_code(&door.founder, None, None, uses, 10.0).unwrap().0;
+    let first = door.asking();
+    for _ in 1..WAITING_MAX {
+        door.asking();
+    }
+    let next = iroh::SecretKey::generate();
+    let ask = |door: &mut Door| {
+        network_ask(&mut door.db, &door.founder, &door.code, &next, "cedar")
+    };
+    assert_eq!(ask(&mut door), Err("too many computers waiting to join"));
+    refuse(&mut door, &first);
+    assert_eq!(ask(&mut door), Ok(Waiting));
+}
+
+/// The members' lists would differ otherwise: this computer alone would not take the new member.
+#[test]
+fn another_admitter_can_let_in_a_computer_refused_here() {
+    let mut door = Door::new();
+    let (admitter, founder) = (iroh::SecretKey::generate(), door.founder.clone());
+    door.db.add_admitter(&founder, &public(&admitter)).unwrap();
+    insert_computer(&door.db, &public(&admitter), &[]);
+    let lee = door.asking();
+    door.send(&lee, "Lee Park").unwrap();
+    refuse(&mut door, &lee);
+    let record = door.db.fleet().unwrap().unwrap();
+    let introduction = network_introduction(&record, &admitter, &lee, 1, vec![]);
+    let applied = door.db.apply(&founder.public(), "birch", &introduction, 10.0);
+    assert_eq!(applied, Ok(Applied::Added { pending: false }));
+    assert_eq!(state(&door, &lee), State::Accepted);
+    assert_eq!(door.member(&lee).unwrap().name.as_deref(), Some("Lee Park"));
+}
+
+#[test]
+fn a_refused_computer_shows_its_name_and_flags_nobody_that_waits() {
+    let mut door = Door::new();
+    let (first, second) = (door.asking(), door.asking());
+    door.send(&first, "Lee Park").unwrap();
+    door.send(&second, "lee park").unwrap();
+    assert!(door.waiting(&second).unwrap().duplicate_name);
+    refuse(&mut door, &first);
+    // Whoever refused an impostor sees the real one unmarked.
+    assert!(!door.waiting(&second).unwrap().duplicate_name);
+    let refused = door.waiting(&first).expect("still shown");
+    assert_eq!(refused.name.as_deref(), Some("Lee Park"));
+    assert_eq!(refused.fingerprint, public(&first)[..16]);
+    assert!(refused.duplicate_name, "another one waits under it");
+}
+
+#[test]
+fn the_founder_and_an_admitter_may_let_computers_in_and_a_member_may_not() {
+    let mut door = Door::new();
+    assert_eq!(door.db.admits(), Ok(true));
+    let (founder, lee) = (door.founder.clone(), door.asking());
+    door.accept(&lee);
+    let Admitted { view } = door.ask(&lee) else {
+        panic!("not let in")
+    };
+    let temp = Temp::new();
+    let mut member = temp.open();
+    assert!(member.admits().is_err(), "in no network yet");
+    member.joined_network(&lee.public(), &door.code, &view, 11.0).unwrap();
+    assert_eq!(member.admits(), Ok(false));
+    door.db.add_admitter(&founder, &public(&lee)).unwrap();
+    member.store_record(&door.db.fleet().unwrap().unwrap()).unwrap();
+    assert_eq!(member.admits(), Ok(true));
+    door.db.remove_admitter(&founder, &public(&lee)).unwrap();
+    member.store_record(&door.db.fleet().unwrap().unwrap()).unwrap();
+    assert_eq!(member.admits(), Ok(false));
 }

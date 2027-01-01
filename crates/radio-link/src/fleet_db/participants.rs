@@ -125,39 +125,48 @@ impl FleetDb {
         Ok(kept == 1)
     }
 
-    /// The computers that wait to be let in here, by key: each with its fingerprint and the name it
-    /// asked with, compared with the members' and with each other's. Nobody vouches for one yet.
+    /// The computers that asked to be let in here and are not in, by key: each with its fingerprint and
+    /// the name it asked with. One that waits is compared with the members and with the others that
+    /// wait, one refused here with those too: so whoever refuses an impostor sees the real one unmarked.
+    /// Nobody vouches for one yet.
     pub fn waiting_participants(&self) -> Result<HashMap<String, Participant>, &'static str> {
-        let asked: Vec<(String, Option<String>)> = self
+        let asked: Vec<(String, Option<String>, bool)> = self
             .conn
             .prepare(&format!(
-                "SELECT key, record FROM join_requests JOIN computers USING (key)
-                 LEFT JOIN join_names USING (key) WHERE state = 'pending' AND NOT {}",
+                "SELECT key, record, state = 'blocked' FROM join_requests JOIN computers USING (key)
+                 LEFT JOIN join_names USING (key)
+                 WHERE state IN ('pending', 'blocked') AND NOT {}",
                 super::moderation::removed("computers.key")
             ))
             .and_then(|mut stmt| {
-                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                     .collect()
             })
             .map_err(|_| READ)?;
         if asked.is_empty() {
             return Ok(HashMap::new());
         }
-        let members = self.network_members()?;
-        let mut names: HashMap<String, String> = pairs(&self.conn, NAMES, [as_json(&members)?])?;
-        for (key, record) in &asked {
-            if let Some(record) = record {
-                let record: NameRecord = serde_json::from_str(record).map_err(|_| READ)?;
-                names.insert(key.clone(), record.body.name);
+        let mut keys = self.network_members()?;
+        let mut names: HashMap<String, String> = pairs(&self.conn, NAMES, [as_json(&keys)?])?;
+        let mut shown = HashMap::new();
+        for refused in [false, true] {
+            let mut these = HashSet::new();
+            for (key, record, _) in asked.iter().filter(|(_, _, is)| *is == refused) {
+                if let Some(record) = record {
+                    let record: NameRecord = serde_json::from_str(record).map_err(|_| READ)?;
+                    names.insert(key.clone(), record.body.name);
+                }
+                keys.push(key.clone());
+                these.insert(key);
             }
+            let compared = side_by_side(&keys, &names).into_iter();
+            shown.extend(
+                compared
+                    .filter(|one| these.contains(&one.key))
+                    .map(|one| (one.key.clone(), one)),
+            );
         }
-        let waiting: HashSet<String> = asked.into_iter().map(|(key, _)| key).collect();
-        let keys: Vec<_> = members.into_iter().chain(waiting.iter().cloned()).collect();
-        Ok(side_by_side(&keys, &names)
-            .into_iter()
-            .filter(|one| waiting.contains(&one.key))
-            .map(|one| (one.key.clone(), one))
-            .collect())
+        Ok(shown)
     }
 
     /// The name a member signed, as it is passed on.

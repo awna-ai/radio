@@ -514,7 +514,7 @@ impl FleetDb {
             || self
                 .conn
                 .prepare_cached(
-                    "SELECT EXISTS(SELECT 1 FROM computers WHERE key = ?1 AND state != 'pending')
+                    "SELECT EXISTS(SELECT 1 FROM computers WHERE key = ?1 AND state = 'accepted')
                         OR EXISTS(SELECT 1 FROM tombstones WHERE key = ?1)",
                 )
                 .and_then(|mut stmt| stmt.query_row([key], |row| row.get(0)))

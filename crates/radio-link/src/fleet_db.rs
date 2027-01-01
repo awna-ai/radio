@@ -33,6 +33,7 @@ use std::{
     time::Duration,
 };
 
+mod asks;
 mod blocks;
 mod catch_up;
 mod link_asks;
@@ -2930,7 +2931,9 @@ impl FleetDb {
             )
             .optional()
             .map_err(|_| READ)?;
-        let (State::Pending, Some((name, consent))) = (computer.state, request) else {
+        // One refused here before too: whoever refused it may think again.
+        let (State::Pending | State::Blocked, Some((name, consent))) = (computer.state, request)
+        else {
             return Err("that computer is not waiting to join here");
         };
         if u64::try_from(introductions_since(&tx, &own, now - 3600.0)?).map_err(|_| READ)?
@@ -4470,17 +4473,15 @@ fn apply_network_verdict(
             else {
                 return Err(READ);
             };
-            let current: Option<String> = tx
+            let current: bool = tx
                 .query_row(
-                    "SELECT state FROM computers WHERE key = ?1",
+                    "SELECT EXISTS(SELECT 1 FROM computers WHERE key = ?1)",
                     [newcomer],
                     |row| row.get(0),
                 )
-                .optional()
                 .map_err(|_| READ)?;
-            if let Some(state) = &current
-                && (state != "pending" || !asked_to_join(tx, newcomer)?)
-            {
+            // One refused here is taken in too: only this computer's list would lack it otherwise.
+            if current && !asks::asked_and_not_in(tx, newcomer)? {
                 return Err("the computer is already known");
             }
             if let Verdict::HeldRemoval { signer, .. } = verdict {
@@ -4506,7 +4507,7 @@ fn apply_network_verdict(
                 store_tombstone(tx, newcomer, Some(&name), &signer, now)?;
                 return Ok(Applied::Removed(fleet::public_key(newcomer).ok_or(READ)?));
             }
-            apply_network_add(tx, inviter, newcomer, addrs, current.is_some(), now)
+            apply_network_add(tx, inviter, newcomer, addrs, current, now)
         }
         Verdict::Remove { subject, signer } | Verdict::Tombstone { subject, signer } => {
             if subject == node.to_string() {

@@ -2229,9 +2229,19 @@ impl Server {
             moderators: None,
             relays: None,
             relay_weights: None,
+            admits: None,
             rooms_full: rooms_full.then_some(true),
             rate: None,
         }
+    }
+
+    /// Whether this computer lets others into a network, or nothing where that is no question of its
+    /// or its store can't be read just now.
+    fn admits(&self, info: &radio_client::NetworkInfo) -> Option<bool> {
+        if info.scope == "personal" || info.state != "member" {
+            return None;
+        }
+        self.network_store_reader(&info.id).ok()?.admits().ok()
     }
 
     fn require_network(&mut self, id: &str) -> Result<radio_client::NetworkInfo, String> {
@@ -2297,8 +2307,14 @@ impl Server {
                     networks: Some({
                         let rows = self.fleet_db()?.networks()?;
                         let later = self.fleet_db()?.later_personals()?;
-                        let mut infos: Vec<_> =
-                            rows.into_iter().map(|row| self.network_info(row)).collect();
+                        let mut infos: Vec<_> = rows
+                            .into_iter()
+                            .map(|row| {
+                                let info = self.network_info(row);
+                                let admits = self.admits(&info);
+                                radio_client::NetworkInfo { admits, ..info }
+                            })
+                            .collect();
                         let at = infos
                             .iter()
                             .position(|row| row.scope == "personal")
@@ -2648,8 +2664,29 @@ impl Server {
                 }
                 (Some(network), Request::ComputerAccept { computer: target })
             }
-            Request::NetworkComputerBlock { network, computer } => {
-                (Some(network), Request::ComputerBlock { computer })
+            Request::NetworkComputerBlock {
+                network,
+                computer: target,
+            } => {
+                let info = self.require_member_network(&network)?;
+                if info.scope != "personal" {
+                    let row = {
+                        let links = self
+                            .network_links
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        match links.node(&network) {
+                            Some(node) => node.refuse_join(&target)?,
+                            None => self.network_store(&network)?.refuse_join(&target)?,
+                        }
+                    };
+                    return Ok(Response {
+                        network: Some(info),
+                        computer: Some(computer(row)),
+                        ..success()
+                    });
+                }
+                (Some(network), Request::ComputerBlock { computer: target })
             }
             Request::NetworkComputerTrust { network, computer } => {
                 (Some(network), Request::ComputerTrust { computer })
@@ -2976,6 +3013,7 @@ impl Server {
                 moderators: None,
                 relays: None,
                 relay_weights: None,
+                admits: None,
                 rooms_full: None,
                 rate: None,
             })
@@ -3002,6 +3040,7 @@ impl Server {
             moderators: None,
             relays: None,
             relay_weights: None,
+            admits: None,
             rooms_full: None,
             rate: None,
         })
@@ -4941,6 +4980,7 @@ fn twin_answer(
                         moderators: None,
                         relays: None,
                         relay_weights: None,
+                        admits: None,
                         rooms_full: None,
                         rate: None,
                     })

@@ -2,6 +2,24 @@
 
 The decisions this repo was founded on (2026-11-10). Newer decisions go above them.
 
+## 2026-12-31: D97. Refusing a computer that waits is this computer's own answer
+
+Somebody who asks to join an internal or external network waits at the computer whose code they used. The person there could let
+them in or do nothing. The nearest thing to a no was a moderator's removal, which shuts the key out of the whole network, for good and in
+front of everyone, over somebody who was never in it.
+
+- **`network_computer_block` says no, on this computer only** (protocol minor 85). The op was already there and already meant that in the personal network. In another
+  network it takes a computer that waits here and nothing else, so it can't be mistaken for putting a member out. No record is signed and no member is told, so any computer
+  somebody asked at may say no, an admitter's or not; only the founder that the newest record there names can't be refused, since this computer would then drop the removals they sign. The one who asked does hear it: their next ask ends with `the join was refused`, where silence kept their screen asking every 15 minutes for as long as it stood open.
+- **It can be taken back.** The ask is kept, so accepting it later works, under the name it came with. Another admitter whose code the same person uses may still let them in, and this computer then takes
+  that introduction as it takes any other: else its list of members would differ from everyone else's, and *Work together* and the relay's history go by that list. Who must stay out is removed by a moderator, as before.
+- **A refused one stays listed, and flags nobody who waits.** The usual reason to refuse is somebody under a name that isn't theirs. When the real one then asks, a flag that their name reads as another's would point at the wrong person.
+  So one that waits is compared with the members and with the others that wait; a refused one is compared with all of them.
+- **`network_list` says whether this computer lets others in** (`admits`). A code from a computer that may not brings its bearer to a door nobody there can open, and nothing told an app so. It is worked out from the newest record here, like
+  the check that decides, which stays where it was. An app must not read an absent `admits` as no: an older Radio says nothing.
+
+No link minor and no store version. **Not a request that expires**: a no that runs out by itself would let the same person ask again and again, and each code already runs out.
+
 ## 2026-12-31: D96. The person says who comes into a room
 
 An app could let any accepted member of a network into a room of it, with no word from the person, and the newcomer was sent the last thirty days (`SECURITY.md`, N15's gap).

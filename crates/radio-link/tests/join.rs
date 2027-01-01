@@ -2185,3 +2185,24 @@ async fn a_computer_another_admitter_lets_in_keeps_the_name_it_asked_with() {
     assert_eq!(member_name(&a, &c).as_deref(), Some("Lee Park"));
     stop(&[&a, &b, &c]).await;
 }
+
+#[tokio::test]
+async fn a_refused_newcomer_hears_no_and_joins_once_it_is_let_in_after_all() {
+    let a = computer("birch", Limits::default()).await;
+    let b = computer("cedar", Limits::default()).await;
+    found_scoped(&a);
+    let code = network_code(&a);
+    let waits = Ok(join::NetworkJoin::Waiting);
+    assert_eq!(ask_as(&a, &b, &code, "Lee Park", 1.0).await, waits);
+    let newcomer = b.link.id().to_string();
+    let refused = join::refuse_join(&a.link, &a.db, &newcomer).unwrap();
+    assert_eq!(refused.state, State::Blocked);
+    // Not that the computer could not be reached: whoever asked would go on asking.
+    let no = Err("the join was refused");
+    assert_eq!(ask_as(&a, &b, &code, "Lee Park", 1.0).await, no);
+    assert_eq!(ask_as(&a, &b, &network_code(&a), "Lee Park", 1.0).await, no);
+    let_in(&a, &b);
+    let joined = ask_as(&a, &b, &code, "Lee Park", 1.0).await;
+    assert_eq!(joined, Ok(join::NetworkJoin::Joined));
+    stop(&[&a, &b]).await;
+}

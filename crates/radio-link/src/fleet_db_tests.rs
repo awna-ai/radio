@@ -6542,7 +6542,7 @@ fn an_introduction_accepts_a_request_waiting_here() {
         );
         let writes = db.conn.total_changes();
         let result = db.apply(&local.public(), "birch", &intro, 10.0);
-        if case == 0 {
+        if case == 0 || case == 3 {
             assert_eq!(result, Ok(Applied::Added { pending: false }));
             let computer = db.computer(&waiter(&db, "cedar")).unwrap();
             assert_eq!(computer.state, State::Accepted);

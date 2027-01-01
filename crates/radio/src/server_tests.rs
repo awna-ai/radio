@@ -615,7 +615,7 @@ fn hello_names_the_version_and_all_ops() {
     assert_eq!(
         call(&fixture.socket(), serde_json::json!({"v":1,"op":"hello"})),
         serde_json::json!({
-            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":84},"majors":[1],"ops":radio_client::OPS
+            "ok":true,"radio":env!("CARGO_PKG_VERSION"),"protocol":{"major":1,"minor":85},"majors":[1],"ops":radio_client::OPS
         })
     );
     worker.join().unwrap();
@@ -4797,6 +4797,7 @@ fn twin_network() -> radio_client::NetworkInfo {
         moderators: None,
         relays: None,
         relay_weights: None,
+        admits: None,
         rooms_full: None,
         rate: None,
     }
@@ -4931,6 +4932,7 @@ fn network_twin_answer_builds_from_the_fleet_when_both_rows_vanish() {
                 moderators: None,
                 relays: None,
                 relay_weights: None,
+                admits: None,
                 rooms_full: None,
                 rate: None,
             }),
@@ -9544,13 +9546,9 @@ fn network_computer_accept_refusals_on_a_scoped_network() {
 }
 
 #[test]
-fn scoped_block_trust_remove_still_answer_no_such_network() {
+fn scoped_trust_and_remove_still_answer_no_such_network() {
     let (_fixture, mut server, network) = relay_fixture();
-    for op in [
-        "network_computer_block",
-        "network_computer_trust",
-        "network_computer_remove",
-    ] {
+    for op in ["network_computer_trust", "network_computer_remove"] {
         assert_eq!(
             server
                 .dispatch(serde_json::json!({"v":1,"op":op,"network":network,"computer":"cedar"}))

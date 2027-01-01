@@ -692,6 +692,11 @@ impl Node {
         join::block(&self.link, &self.db, target)
     }
 
+    /// Refuses a computer that waits to join, on this computer only.
+    pub fn refuse_join(&self, target: &str) -> Result<Computer, &'static str> {
+        join::refuse_join(&self.link, &self.db, target)
+    }
+
     #[doc(hidden)]
     pub fn published(&self) -> u64 {
         self.published.load(Ordering::Relaxed)
