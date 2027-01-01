@@ -10,6 +10,7 @@ import { useRelays } from './useRelays'
 import Computers from './Computers.vue'
 import JoinNetwork from './JoinNetwork.vue'
 import KeptNetworks from './KeptNetworks.vue'
+import LostStart from './LostStart.vue'
 import NetworkLinks from './NetworkLinks.vue'
 import NetworkList from './NetworkList.vue'
 import NetworkPage from './NetworkPage.vue'
@@ -47,6 +48,7 @@ const links = computed(() => personal.value ? details.value.get(personal.value.i
   <JoinNetwork v-else-if="join.open" :join="join" :networks="networks" :error="error?.message ?? null" :shared-computer="sharedComputer" @show="showJoined" />
   <StartNetwork v-else-if="start.open" :start="start" :networks="networks" :personal="personal" :error="error?.message ?? null" :shared-computer="sharedComputer" />
   <template v-else>
+    <LostStart v-for="lost in start.lost" :key="`${lost.scope} ${lost.name}`" class="mb-3" :lost="lost" @close="start.forget(lost)" />
     <WhatGoesWhere />
     <div class="row row-cards">
       <div class="col-12 col-lg-4">

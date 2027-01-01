@@ -368,6 +368,27 @@ it('keeps saying where the key of a lost start would be, while the person types 
   expect(said).toContain('This computer is in 8 networks')
 })
 
+it('keeps a lost start on the screen, over the list and the next start too, until the person closes it', async () => {
+  const answers = ['unreachable' as const, 'unreachable' as const, refusal('the disk is full')]
+  const fake = radio([mine()], { network_init: () => answers.shift() ?? 'unreachable' })
+  const w = await screen(fake)
+  const lost = () => w.findAll('[data-lost-start]').map(item => plain(item.text()).match(/Look for (\S+) in the list/)?.[1])
+  await start(w, 'book-club')
+  for (const name of ['garden', 'shed']) { await nameBox(w).setValue(name); await w.get('form').trigger('submit'); await flushPromises() }
+  expect(starts(fake)).toHaveLength(3)
+  expect(lost()).toEqual(['book-club', 'garden'])
+  // It says to look in the list, so it is there as well.
+  await press(w, 'Cancel')
+  expect(w.find('.network-list').exists()).toBe(true)
+  expect(lost()).toEqual(['book-club', 'garden'])
+  await press(w, 'Rooms'); await press(w, 'Networks')
+  await w.get('[data-lost-start] button[aria-label="Close"]').trigger('click')
+  expect(lost()).toEqual(['garden'])
+  // The same one twice says nothing new.
+  await start(w, 'garden')
+  expect(lost()).toEqual(['garden'])
+})
+
 it('never starts another kind when the person’s own network turns out to have started', async () => {
   const fake = radio([], { network_init: 'unreachable' })
   const w = await screen(fake)

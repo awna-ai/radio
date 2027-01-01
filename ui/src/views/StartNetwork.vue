@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, useId, watch } from 'vue'
-import { IconAlertTriangle, IconKey, IconQuestionMark } from '@tabler/icons-vue'
+import { IconAlertTriangle, IconKey } from '@tabler/icons-vue'
 import { networksMost } from '../joining'
 import type { Network } from '../networks'
 import { isNetworkName, type StartScope } from '../starting'
 import type { Start } from './useStart'
+import LostStart from './LostStart.vue'
 import RecoveryKey from './RecoveryKey.vue'
 import ScopeBadge from './ScopeBadge.vue'
 const props = defineProps<{ start: Start; /** Null until Radio has listed them. */ networks: Network[] | null; /** The network of the person's own computers. */ personal: Network | null; /** Why they couldn't be listed. */ error: string | null; /** Whether this computer is a shared one. */ sharedComputer: boolean }>()
@@ -68,14 +69,7 @@ function saved(id: string): void { props.start.saved(id); props.start.close() }
             <button type="button" class="btn" :disabled="start.asking" @click="start.close()">Cancel</button>
           </div></div>
         </form>
-        <div v-if="start.lost" class="alert alert-warning text-body mt-3" role="alert"><div class="d-flex gap-2">
-          <IconQuestionMark class="icon alert-icon flex-shrink-0" />
-          <div>
-            <h4 class="alert-heading text-body">Radio's answer didn't arrive</h4>
-            <!-- Only the lost answer said where the key is, so this has to. -->
-            <div class="alert-description text-body">The network may have started. <template v-if="start.lost.scope === 'personal'">Look at <strong>Your computers</strong></template><template v-else>Look for <strong>{{ start.lost.name }}</strong></template> in the list before you try again. If it did start, its recovery key is in <template v-if="start.lost.scope === 'personal'"><code>~/.config/radio/recovery.key</code></template><template v-else>a file in <code>~/.config/radio/networks</code></template>: save the key in your password manager and delete the file.</div>
-          </div>
-        </div></div>
+        <LostStart v-for="lost in start.lost" :key="`${lost.scope} ${lost.name}`" class="mt-3" :lost="lost" @close="start.forget(lost)" />
         <div v-if="full" class="alert alert-danger text-body mt-3" role="alert"><div class="d-flex gap-2">
           <IconAlertTriangle class="icon alert-icon flex-shrink-0" />
           <div>

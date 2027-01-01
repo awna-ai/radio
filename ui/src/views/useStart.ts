@@ -11,8 +11,8 @@ export function useStart(transport: RadioTransport, changed: () => void) {
   const name = ref('')
   const asking = ref(false)
   const failure = ref<StartFailure | null>(null)
-  /** Kept while the person types on: nothing else says where that network's key would be. */
-  const lost = ref<LostStart | null>(null)
+  /** Kept until the person closes each: nothing else says where that network's key would be. */
+  const lost = ref<LostStart[]>([])
   /** The network that was just started, until the screen shows its page. */
   const started = ref<KeyFile | null>(null)
   const keys = ref<KeyFile[]>(loadKeyFiles() ?? [])
@@ -29,7 +29,7 @@ export function useStart(transport: RadioTransport, changed: () => void) {
     const asked = { scope: scope.value, name: name.value.trim() }
     if (asking.value || asked.scope === null || !isNetworkName(asked.name)) return
     asking.value = true
-    failure.value = lost.value = null
+    failure.value = null
     try {
       const file = await startNetwork(transport, asked.scope, asked.name)
       change(files => [...files.filter(({ id }) => id !== file.id), file])
@@ -37,17 +37,18 @@ export function useStart(transport: RadioTransport, changed: () => void) {
       changed()
     } catch (reason) {
       failure.value = startFailure(reason as RadioError)
-      if (!failure.value) lost.value = { scope: asked.scope, name: asked.name }
+      if (!failure.value) lost.value = [...lost.value.filter(other => other.scope !== asked.scope || other.name !== asked.name), { scope: asked.scope, name: asked.name }]
     }
     finally { asking.value = false }
   }
   /** The person says that the key is in their password manager and its file is gone. */
   function saved(id: string): void { change(files => files.filter(file => file.id !== id)) }
+  function forget(item: LostStart): void { lost.value = lost.value.filter(other => other !== item) }
   function show(): void { open.value = true }
   function close(): void {
     if (asking.value) return
-    open.value = false; scope.value = null; name.value = ''; started.value = null; failure.value = lost.value = null
+    open.value = false; scope.value = null; name.value = ''; started.value = null; failure.value = null
   }
-  return reactive({ open, scope, name, asking, failure, lost, started, keys, start, saved, show, close })
+  return reactive({ open, scope, name, asking, failure, lost, started, keys, start, saved, forget, show, close })
 }
 export type Start = ReturnType<typeof useStart>
